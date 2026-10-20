@@ -26,11 +26,10 @@ def encode(text, char_to_idx):
 def decode(ids, idx_to_char):
     return "".join(idx_to_char[i] for i in ids)
 
-
+# Q2: train/val split, random windows
 def split_data(ids):
-    """Contiguous 90%/10% split of the encoded corpus, done BEFORE sampling windows."""
     data = torch.tensor(ids, dtype=torch.long)
-    n_tr = len(data) * 9 // 10  # floor(0.9 N) in exact integer arithmetic
+    n_tr = len(data) * 9 // 10  # floor(0.9 N) de olur
     return data[:n_tr], data[n_tr:]
 
 
@@ -42,6 +41,33 @@ def get_batch(data, B, T):
     X = torch.stack([data[i:i + T] for i in r])
     Y = torch.stack([data[i + 1:i + T + 1] for i in r])
     return X, Y, r
+
+
+# Q4: trainable parameters and initialization
+def init_params(V, T=64, d=64, L=2, sigma=0.02, dtype=torch.float64):
+    """All trainable tensors: weights ~ N(0, sigma^2), biases = 0, LN gains = 1, no QKV/W_O biases."""
+    def weight(*shape):
+        return torch.randn(*shape, dtype=dtype) * sigma
+
+    def zeros(n):
+        return torch.zeros(1, n, dtype=dtype)
+
+    def ones(n):
+        return torch.ones(1, n, dtype=dtype)
+
+    p = {"W_E": weight(V, d), "W_P": weight(T, d)}
+    for l in range(L):
+        p[f"{l}.W_QKV"] = weight(d, 3 * d)
+        p[f"{l}.W_O"] = weight(d, d)
+        p[f"{l}.W_1"], p[f"{l}.b_1"] = weight(d, 4 * d), zeros(4 * d)
+        p[f"{l}.W_2"], p[f"{l}.b_2"] = weight(4 * d, d), zeros(d)
+        p[f"{l}.ln1_gamma"], p[f"{l}.ln1_beta"] = ones(d), zeros(d)
+        p[f"{l}.ln2_gamma"], p[f"{l}.ln2_beta"] = ones(d), zeros(d)
+    p["lnf_gamma"], p["lnf_beta"] = ones(d), zeros(d)
+    p["W_voc"] = weight(d, V)
+    for t in p.values():
+        t.requires_grad_()  # leaf tensors: autograd will fill t.grad
+    return p
 
 
 if __name__ == "__main__":
@@ -69,3 +95,13 @@ if __name__ == "__main__":
             assert torch.equal(X[b], part[r[b]:r[b] + T])
             assert torch.equal(Y[b], part[r[b] + 1:r[b] + T + 1])
         print(f"{name}: X, Y shape {tuple(X.shape)}, starts in [{r.min()}, {r.max()}], shift check OK")
+
+    params = init_params(V)
+    for name, t in params.items():
+        print(f"  {name:12s} {tuple(t.shape)}")
+    P = sum(t.numel() for t in params.values())
+    print(f"P = {P}, formula 128V + 103680 = {128 * V + 103680}")
+    assert P == 128 * V + 103680
+    assert all(torch.isfinite(t).all() for t in params.values()), "missing/nonfinite entries"
+    w = torch.cat([t.detach().flatten() for name, t in params.items() if "W_" in name])
+    print(f"all weights pooled: n = {w.numel()}, mean = {w.mean():.2e}, var = {w.var():.6f} (expected 0, 0.0004)")
