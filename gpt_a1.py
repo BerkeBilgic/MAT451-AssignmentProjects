@@ -4,7 +4,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 
-# ---------- Q1/Q3: corpus, vocabulary, encoding ----------
+# Q1/Q3: corpus, vocabulary, encoding
 
 def load_corpus(path=HERE / "tiny_shakespeare.txt"):
     # newline="" keeps line endings exactly as stored (no silent normalization)
@@ -12,26 +12,25 @@ def load_corpus(path=HERE / "tiny_shakespeare.txt"):
 
 
 def build_vocab(text):
-    """Sorted unique characters -> bijection f: char -> {0..V-1} and its inverse."""
-    itos = sorted(set(text))
-    stoi = {c: i for i, c in enumerate(itos)}
-    return itos, stoi
+    idx_to_char = sorted(set(text))
+    char_to_idx = {c: i for i, c in enumerate(idx_to_char)}
+    return idx_to_char, char_to_idx
 
 
-def encode(text, stoi):
-    return [stoi[c] for c in text]
+def encode(text, char_to_idx):
+    return [char_to_idx[c] for c in text]
 
 
-def decode(ids, itos):
-    return "".join(itos[i] for i in ids)
+def decode(ids, idx_to_char):
+    return "".join(idx_to_char[i] for i in ids)
 
 
 if __name__ == "__main__":
     text = load_corpus()
-    itos, stoi = build_vocab(text)
-    ids = encode(text, stoi)
-    N, V = len(text), len(itos)
+    idx_to_char, char_to_idx = build_vocab(text)
+    ids = encode(text, char_to_idx)
+    N, V = len(text), len(idx_to_char)
     print(f"N = {N}, V = {V}")
-    print("vocabulary:", repr("".join(itos)))
-    assert decode(ids, itos) == text, "decode(encode(s)) must return s exactly"
+    print("vocabulary:", repr("".join(idx_to_char)))
+    assert decode(ids, idx_to_char) == text, "decode(encode(s)) must return s exactly"
     print("round-trip decode(encode(text)) == text: OK")
