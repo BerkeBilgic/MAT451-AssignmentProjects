@@ -70,6 +70,18 @@ def init_params(V, T=64, d=64, L=2, sigma=0.02, dtype=torch.float64):
     return p
 
 
+# Q5: token and positional embeddings
+def embed(X, W_E, W_P):
+    """X: (B, T) indices -> H0: (B, T, d). Row lookup W_E[X] is the same as O_b @ W_E."""
+    return W_E[X] + W_P[:X.shape[1]]  # (B, T, d) + (T, d) broadcasts over B
+
+
+def embed_onehot(X, W_E, W_P):
+    """Same as embed, written as the explicit one-hot product O_b W_E from the spec."""
+    O = torch.nn.functional.one_hot(X, W_E.shape[0]).to(W_E.dtype)  # (B, T, V)
+    return O @ W_E + W_P[:X.shape[1]]
+
+
 if __name__ == "__main__":
     text = load_corpus()
     idx_to_char, char_to_idx = build_vocab(text)
@@ -105,3 +117,39 @@ if __name__ == "__main__":
     assert all(torch.isfinite(t).all() for t in params.values()), "missing/nonfinite entries"
     w = torch.cat([t.detach().flatten() for name, t in params.items() if "W_" in name])
     print(f"all weights pooled: n = {w.numel()}, mean = {w.mean():.2e}, var = {w.var():.6f} (expected 0, 0.0004)")
+
+    # Q5 exercise: V=4, T=3, d=2, tokens (2,1,4) 1-based = [1,0,3] 0-based
+    f64 = torch.float64
+    W_E = torch.tensor([[1, 0], [0, 2], [-1, 1], [2, -1]], dtype=f64)
+    W_P = torch.tensor([[0, 0], [1, 1], [-1, 1]], dtype=f64)
+    H = embed(torch.tensor([[1, 0, 3]]), W_E, W_P)
+    print("Q5 exercise H0 =", H[0].tolist())
+    assert torch.equal(H[0], torch.tensor([[0, 2], [2, 1], [1, 0]], dtype=f64))
+
+    # Case A1: O selects rows 1,3,2 (1-based) = [0,2,1]; gradient of sum(H) into W_E, W_P
+    W_E = torch.tensor([[0.12, -0.07], [-0.03, 0.11], [0.08, 0.04], [-0.09, 0.02]], dtype=f64, requires_grad=True)
+    W_P = torch.tensor([[0.01, 0.02], [-0.02, 0.03], [0.04, -0.01]], dtype=f64, requires_grad=True)
+    H_ref = torch.tensor([[0.13, -0.05], [0.06, 0.07], [0.01, 0.10]], dtype=f64)
+    H = embed_onehot(torch.tensor([[0, 2, 1]]), W_E, W_P)
+    err = (H[0] - H_ref).abs().max().item()
+    print(f"Case A1: max |H - H_ref| = {err:.2e}")
+    assert err < 1e-12
+    H.sum().backward()
+    print("  dJ/dW_E =", W_E.grad.tolist(), " (row 4 unused -> 0)")
+    print("  dJ/dW_P =", W_P.grad.tolist())
+    assert torch.equal(W_E.grad, torch.tensor([[1, 1], [1, 1], [1, 1], [0, 0]], dtype=f64))
+    assert torch.equal(W_P.grad, torch.ones(3, 2, dtype=f64))
+
+    # Q5 on a real batch: lookup vs one-hot, shape, gradients
+    X, _, _ = get_batch(train, B, T)
+    H = embed(X, params["W_E"], params["W_P"])
+    diff = (H - embed_onehot(X, params["W_E"], params["W_P"])).abs().max().item()
+    print(f"real batch: H0 shape {tuple(H.shape)}, max |lookup - one-hot| = {diff:.2e}")
+    assert H.shape == (B, T, 64) and diff == 0
+    H.sum().backward()  # J = sum(H): dJ/dW_E[v] = (count of v in X) * 1, dJ/dW_P[t] = B * 1
+    g_E, g_P = params["W_E"].grad, params["W_P"].grad
+    counts = torch.bincount(X.flatten(), minlength=V).to(f64)
+    assert torch.equal(g_E, counts[:, None].expand(V, 64))
+    assert torch.equal(g_P, torch.full((T, 64), float(B), dtype=f64))
+    print(f"  grads finite: {bool(g_E.isfinite().all() and g_P.isfinite().all())}, "
+          f"nonzero W_E rows: {int((g_E != 0).any(1).sum())}/{V}, W_P grad = B = {B} everywhere")
