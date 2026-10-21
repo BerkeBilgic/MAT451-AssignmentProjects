@@ -82,6 +82,40 @@ def embed_onehot(X, W_E, W_P):
     return O @ W_E + W_P[:X.shape[1]]
 
 
+# Q6: layer normalization
+def layer_norm(H, gamma, beta, eps=1e-5):
+    """Normalize every token row over the feature axis (last dim), then scale by gamma, shift by beta."""
+    mu = H.mean(-1, keepdim=True)  # (..., T, 1): one mean per token
+    C = H - mu
+    v = (C * C).mean(-1, keepdim=True)  # population variance (divide by d)
+    return C / torch.sqrt(v + eps) * gamma + beta
+
+
+def layer_norm_backward(x, gamma, g, eps=1e-5):
+    """Hand-derived dL/dx from the spec, given upstream g = dL/dy; used to check autograd."""
+    c = x - x.mean(-1, keepdim=True)
+    s = torch.sqrt((c * c).mean(-1, keepdim=True) + eps)
+    xh = c / s
+    q = g * gamma
+    return (q - q.mean(-1, keepdim=True) - xh * (q * xh).mean(-1, keepdim=True)) / s
+
+
+def fd_check(J, p, h):
+    """Relative error between autograd <grad J, E> and centered difference (J(p+hE) - J(p-hE)) / 2h."""
+    E = torch.randn_like(p)
+    p.grad = None
+    J().backward()
+    a = (p.grad * E).sum().item()
+    with torch.no_grad():
+        p += h * E
+        J_plus = J().item()
+        p -= 2 * h * E
+        J_minus = J().item()
+        p += h * E  # restore p
+    b = (J_plus - J_minus) / (2 * h)
+    return abs(a - b) / max(1, abs(a), abs(b))
+
+
 if __name__ == "__main__":
     text = load_corpus()
     idx_to_char, char_to_idx = build_vocab(text)
@@ -153,3 +187,45 @@ if __name__ == "__main__":
     assert torch.equal(g_P, torch.full((T, 64), float(B), dtype=f64))
     print(f"  grads finite: {bool(g_E.isfinite().all() and g_P.isfinite().all())}, "
           f"nonzero W_E rows: {int((g_E != 0).any(1).sum())}/{V}, W_P grad = B = {B} everywhere")
+
+    # Q6 worked example: h = (1, 3), mean 2, variance 1
+    h = torch.tensor([[1.0, 3.0]], dtype=f64)
+    ones, zeros = torch.ones(2, dtype=f64), torch.zeros(2, dtype=f64)
+    gam, bet = torch.tensor([2.0, 0.5], dtype=f64), torch.tensor([1.0, -1.0], dtype=f64)
+    y_plain = layer_norm(h, ones, zeros, eps=0)
+    y_affine = layer_norm(h, gam, bet, eps=0)
+    y_eps = layer_norm(h, gam, bet)
+    print(f"Q6 h=(1,3): mean {h.mean():.0f}, var {h.var(unbiased=False):.0f}, "
+          f"LN = {y_plain[0].tolist()}, with gamma/beta = {y_affine[0].tolist()}")
+    print(f"  eps=1e-5: {y_eps[0].tolist()}, difference {(y_eps - y_affine)[0].tolist()}")
+    assert torch.equal(y_plain, torch.tensor([[-1.0, 1.0]], dtype=f64))
+    assert torch.equal(y_affine, torch.tensor([[-1.0, -0.5]], dtype=f64))
+
+    # Q6 numerical tests: nonconstant rows -> mean 0, var 1; constant row -> beta (eps avoids 0/0)
+    U = layer_norm(torch.randn(B, T, 64, dtype=f64), torch.ones(64, dtype=f64), torch.zeros(64, dtype=f64))
+    mean_err, var_err = U.mean(-1).abs().max().item(), (U.var(-1, unbiased=False) - 1).abs().max().item()
+    print(f"  random (B,T,d) rows: max |mean| = {mean_err:.1e}, max |var - 1| = {var_err:.1e}")
+    assert mean_err < 1e-12 and var_err < 1e-4
+    const = torch.full((1, 4), 5.0, dtype=f64)
+    print(f"  constant row: eps=1e-5 -> {layer_norm(const, 1, 0)[0].tolist()}, "
+          f"eps=0 -> {layer_norm(const, 1, 0, eps=0)[0].tolist()}")
+    U0 = layer_norm(H, params["0.ln1_gamma"], params["0.ln1_beta"])
+    print(f"  real H0 rows: mean var before LN {H.var(-1, unbiased=False).mean():.1e}, after LN "
+          f"{U0.var(-1, unbiased=False).mean():.4f} (v / (v + eps) < 1 since v is small at init)")
+
+    # Q6 derivatives: hand formula vs autograd, then finite differences
+    x = torch.randn(5, 8, dtype=f64, requires_grad=True)
+    gam = torch.randn(1, 8, dtype=f64, requires_grad=True)
+    bet = torch.randn(1, 8, dtype=f64, requires_grad=True)
+    g = torch.randn(5, 8, dtype=f64)  # upstream dL/dy, so L = sum(g * y)
+    (g * layer_norm(x, gam, bet)).sum().backward()
+    x_hat = layer_norm(x, 1, 0).detach()
+    errs = [(x.grad - layer_norm_backward(x, gam, g)).abs().max().item(),
+            (gam.grad - (g * x_hat).sum(0)).abs().max().item(),
+            (bet.grad - g.sum(0)).abs().max().item()]
+    print(f"  backward formula vs autograd (x, gamma, beta): {[f'{e:.1e}' for e in errs]}")
+    assert max(errs) < 1e-12
+    for step in [1e-3, 1e-4, 1e-5]:
+        rel = [fd_check(lambda: (g * layer_norm(x, gam, bet)).sum(), p, step) for p in (x, gam, bet)]
+        print(f"  finite difference h={step:.0e}: relative errors (x, gamma, beta) {[f'{r:.1e}' for r in rel]}")
+        assert max(rel) < 1e-4  # truncation error is O(h^2) in x; LN is linear in gamma, beta
