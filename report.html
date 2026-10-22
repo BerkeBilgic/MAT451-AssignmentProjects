@@ -47,6 +47,8 @@
   td.num { text-align: right; font-family: Consolas, "Courier New", monospace; }
   ul, ol { padding-left: 22px; }
   .box { border: 1px solid var(--rule); padding: 8px 12px; margin: 10px 0; break-inside: avoid; }
+  .plain { border-left: 5px solid var(--accent); background: #eef3f8; padding: 4px 14px; margin: 12px 0; break-inside: avoid; }
+  .plain::before { content: "In plain words"; display: block; font-weight: bold; color: var(--accent); margin-top: 6px; }
   .leak { border: 1px solid #b0413e; border-left: 5px solid #b0413e; background: #fbf1f0; padding: 4px 14px; margin: 12px 0; }
   @media print { h2 { break-after: avoid; } h3 { break-after: avoid; } }
 </style>
@@ -56,6 +58,68 @@
 <h1>Assignment 1: Character-Level GPT Foundations</h1>
 <p class="subtitle">MAT 451E Mathematical Foundations of Large Language Models, Fall 2026<br>
 Berke Bilgiç. Implementation: Python 3.14.0 + PyTorch 2.14.1 (CPU), file <code>gpt_a1.py</code></p>
+
+<h2>The big picture</h2>
+<div class="plain">
+<p>A GPT is a program that reads some text and guesses the <b>next character</b>. If it sees "to be or not to b",
+a good model says the next character is probably "e". Writing long text is just repeating this guess one
+character at a time. Assignment 1 builds the first half of such a model (no training yet). The steps are:</p>
+<ol>
+  <li><b>Text to numbers</b> (Q1, Q3). Computers work with numbers, so every character gets a number:
+      for example "a" = 39, "b" = 40. The text becomes a long list of numbers.</li>
+  <li><b>Practice and exam data</b> (Q1, Q2). The first 90% of the text is for learning ("practice"), the last 10%
+      is kept aside to check the model later ("exam"). The exam text must never be seen while learning.</li>
+  <li><b>Small pieces of text</b> (Q3). The model does not read the whole book at once; it reads windows of 64
+      characters and, for each position, tries to guess the next character.</li>
+  <li><b>Knobs of the model</b> (Q4). The model has 112,000 adjustable numbers (parameters). Training (Assignment 2)
+      will tune them; here we only create them with small random starting values.</li>
+  <li><b>Numbers to vectors</b> (Q5). A single number like 39 says nothing about the letter "a". So each character
+      (and each position in the window) gets its own list of 64 numbers, a vector the model can learn.</li>
+  <li><b>Normalization</b> (Q6). Each vector is rescaled so its numbers have average 0 and spread 1. This keeps the
+      numbers in a comfortable range.</li>
+  <li><b>Attention</b> (Q7). Every position looks back at the earlier positions and mixes in information from the
+      ones that seem relevant. It is never allowed to look forward, because that would be cheating: the next
+      character is exactly what it must guess.</li>
+</ol>
+<p>For each step the report gives: the idea in plain words, the mathematics, the code, an explanation of the code,
+and tests that show the code is correct.</p>
+</div>
+
+<h3>How we check that the code is correct</h3>
+<div class="plain">
+<p>We use three kinds of tests.</p>
+<ul>
+  <li><b>Hand calculations:</b> small examples (3 characters, 2 features) that can be solved on paper. The program
+      must give exactly the same numbers.</li>
+  <li><b>Rules that must always hold:</b> for example "attention weights in a row add up to 1" or "changing a later
+      character must not change the result at an earlier position". We test these on random and real data.</li>
+  <li><b>Derivative checks:</b> training (Assignment 2) needs derivatives (gradients): "if I change this parameter a
+      little, how much does the result change?". PyTorch computes them automatically. We check them by actually
+      changing the parameter a tiny bit and measuring the change (finite differences). If both answers agree, the
+      derivatives are right.</li>
+</ul>
+<p>All numbers are stored in double precision (about 16 correct digits), so "error 1e-16" means "equal up to the
+last digit the computer stores", i.e. no error.</p>
+</div>
+
+<h3>Symbols used in this report</h3>
+<table>
+  <tr><th>Symbol</th><th>Meaning</th><th>Value here</th></tr>
+  <tr><td>$N$</td><td>number of characters in the whole text</td><td>1,115,394</td></tr>
+  <tr><td>$V$</td><td>number of different characters (vocabulary size)</td><td>65</td></tr>
+  <tr><td>$B$</td><td>how many text windows are processed together (batch size)</td><td>32</td></tr>
+  <tr><td>$T$</td><td>length of one window (context length)</td><td>64</td></tr>
+  <tr><td>$d$</td><td>length of the vector that represents one character</td><td>64</td></tr>
+  <tr><td>$L$</td><td>number of Transformer blocks of the full model</td><td>2</td></tr>
+  <tr><td>$X$, $Y$</td><td>input characters and the correct "next characters" (targets), each $B\times T$</td><td></td></tr>
+  <tr><td>$W_E$, $W_P$</td><td>table of character vectors ($V\times d$) and table of position vectors ($T\times d$)</td><td></td></tr>
+  <tr><td>$H$</td><td>vectors of all characters in a window ($T\times d$)</td><td></td></tr>
+  <tr><td>$\gamma,\beta$</td><td>scale and shift used after normalization</td><td>1 and 0 at start</td></tr>
+  <tr><td>$Q,K,V_m$</td><td>query, key, value: three views of each character used by attention</td><td></td></tr>
+  <tr><td>$A$</td><td>attention weights: how much position $i$ looks at position $j$</td><td></td></tr>
+  <tr><td>$\mathcal L$, $J$</td><td>a single number computed from the output, used to test derivatives</td><td></td></tr>
+  <tr><td>$a\times b$</td><td>shape of a table of numbers: $a$ rows, $b$ columns</td><td></td></tr>
+</table>
 
 <h2>0. Setup and reproducibility</h2>
 <p>Everything (functions and checks) lives in one script, <code>gpt_a1.py</code>. Running
@@ -77,6 +141,15 @@ below is saved as <code>output.txt</code>.</p>
 <!-- ===================================================================== -->
 <h2>1. Question 1: Corpus and contiguous data split</h2>
 
+<div class="plain">
+<p>Think of a student preparing for an exam. If the exam questions are copied from the homework, a student who
+just memorized the homework gets full marks without understanding anything. To test real understanding, the
+exam must contain questions the student has never seen. Here the "homework" is the training text and the
+"exam" is the validation text. We simply cut the book into two pieces: the first 90% for training, the last
+10% for validation. Nothing is shuffled.</p>
+<p>Small example: text "abcdefghij" (10 characters). Cut at 90%: training = "abcdefghi", validation = "j" (here
+too short to be useful, but the real text has 111,540 validation characters).</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>The model learns from the training part and is judged on the validation part. For that judgement to be
 honest, no validation character may ever be seen as a training input or target. So we (a) build one
@@ -224,6 +297,18 @@ exactly zero.</p>
 
 <!-- ===================================================================== -->
 <h2>2. Question 2: Which data-splitting method is most appropriate?</h2>
+<div class="plain">
+<p>There are several ways to divide text into "practice" and "exam" parts. Take the text "the cat sat":</p>
+<ul>
+  <li>(i) <b>Cut once:</b> practice "the cat s", exam "at". Exam text is new, nothing shared.</li>
+  <li>(ii) <b>Random single characters:</b> practice "t e c t s t", exam "h a a". Words are torn apart; the exam has no
+      readable text left.</li>
+  <li>(iii) <b>Random overlapping pieces:</b> pieces "the c", "he ca", "e cat", ... are shuffled into two groups. "he ca" in the
+      exam and "the c" in practice share 4 of 5 characters: the exam is mostly copied homework.</li>
+  <li>(iv) <b>Cut into non-overlapping blocks</b> ("the c", "at sa", "t") and give whole blocks to practice or exam.
+      Almost no sharing, and the exam comes from many parts of the text.</li>
+</ul>
+</div>
 <table>
   <tr><th>Method</th><th>Sequence order</th><th>Overlap / leakage</th><th>Representativeness of validation</th><th>Reliability of evaluation</th></tr>
   <tr><td>(i) Contiguous 90/10 split</td><td>Fully kept in both parts</td>
@@ -247,6 +332,54 @@ exactly zero.</p>
 it predicts $x_t$ from the preceding characters. A single cut keeps every training and validation context
 natural and makes leakage impossible with no extra bookkeeping. It is also exactly reproducible (no
 randomness in the split itself), which matters because Assignment 2 reuses it.</p>
+<h3>Why we did not choose the other methods</h3>
+
+<p><b>(ii) Random assignment of individual characters: the validation text stops being text.</b>
+Each character independently goes to validation with probability 0.1. A validation window needs $T+1=65$
+<i>consecutive</i> characters of the book that are all in validation; the probability of that at a given place is
+$0.1^{65}=10^{-65}$, so in a corpus of about $10^6$ characters there is practically no such window. There are only two
+ways out, and both are wrong:</p>
+<ul>
+  <li>Glue the validation characters together in corpus order. Then neighbours in the glued list were not neighbours
+      in the book (in between there were, on average, 9 training characters), so we would test the model on
+      "text" that nobody ever wrote. The score would say nothing about real Shakespeare.</li>
+  <li>Take the context from the real book and only the target from validation. Then the context of every validation
+      target consists of training characters, and the same positions served as targets and contexts during
+      training: maximum leakage.</li>
+</ul>
+<p>The method also destroys what the model must learn: the order of characters. The model's job is to predict a
+character from the characters before it (Question 3), and this method separates exactly those neighbours.</p>
+
+<p><b>(iii) Random assignment of overlapping windows: the validation set is a copy of the training set.</b>
+This looks reasonable because each window is real, ordered text, and the validation windows come from all over
+the corpus. The problem is overlap: a window and its neighbour share 63 of 64 characters, so they are almost the same
+example. Shuffling such near-duplicates into two groups puts the twin of almost every validation window into
+training. We measured this in Question 1: <b>99.97%</b> of the validation characters were inside training windows, and
+<b>99.80%</b> of the validation windows were seen completely. A model that only memorizes would get an excellent
+validation score. We would not notice overfitting, and decisions such as when to stop training (Assignment 2) would
+be based on a meaningless number.</p>
+
+<p><b>(iv) Non-overlapping blocks assigned at random: correct, but not needed here.</b> This is the only alternative
+that can be made leak-free, and it has one real advantage over (i): the validation blocks are spread over the whole
+corpus, so all plays are represented. We still did not choose it, for these reasons:</p>
+<ul>
+  <li><b>It needs extra care to be leak-free.</b> A window whose start lies in the last $T$ characters of a block runs into
+      the next block, which may belong to the other set. Windows must therefore be drawn inside one block, or a gap of
+      $T$ characters must separate blocks of different sets. Each block of length $S$ then offers only $S-T$ starts
+      instead of $S$; blocks must be much longer than $T$. For $S=T=64$ no window fits at all; for $S=1000$, 6.4% of
+      the positions can never be a window start.</li>
+  <li><b>It adds a choice and randomness.</b> Block size and the random assignment are new settings, and the result
+      depends on the seed. The contiguous split is fully determined by one number ($\lfloor 0.9N\rfloor$), so anyone
+      gets the same split, and Assignment 2 can reuse it exactly.</li>
+  <li><b>The gain is small for this corpus.</b> Tiny Shakespeare is one book in one style, with one vocabulary of 65
+      characters. Because the whole file has one author and one style, its last 10% is a reasonable test, though not a
+      perfect one (see the limitation below). The advantage of (iv) matters more for a mix of very different sources.</li>
+  <li><b>It is what the assignment prescribes.</b> The task asks for the contiguous 90/10 split, and every count in this
+      report ($N_{tr}$, $N_{va}$, legal starts) refers to it.</li>
+</ul>
+<p>In short: (ii) breaks the text, (iii) leaks almost everything, (iv) would work but costs extra bookkeeping for little
+gain here, and (i) is simple, exactly reproducible and has zero leakage.</p>
+
 <p><b>Limitation.</b> The validation part is just the end of the file, so it covers only a few plays and speakers.
 Its style may differ from the average of the corpus (a distribution shift), and with a single split there is
 no estimate of how much the validation score would vary under a different cut.</p>
@@ -263,6 +396,18 @@ target of a validation window lies in $D_{va}$.</p>
 <!-- ===================================================================== -->
 <h2>3. Question 3: Configuration and shifted input&ndash;target windows</h2>
 
+<div class="plain">
+<p>The model's job is "guess the next character". To practise, we need examples of the form
+<i>(what came before, what comes next)</i>. One window of text gives many such examples at once. With the word
+"hello" and a window of 4:</p>
+<table>
+  <tr><th>Input $X$</th><td>h</td><td>e</td><td>l</td><td>l</td></tr>
+  <tr><th>Target $Y$</th><td>e</td><td>l</td><td>l</td><td>o</td></tr>
+</table>
+<p>Read it column by column: after "h" comes "e"; after "he" comes "l"; after "hel" comes "l"; after "hell" comes
+"o". So $Y$ is just $X$ shifted one step to the left, plus one new character at the end. We take 32 such windows
+of length 64 at random places in the text; they form one batch.</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>A character-level GPT does not label a whole passage; at every position it predicts the next character.
 The batch constructor must therefore produce, for many positions at once, the pair (preceding characters,
@@ -355,6 +500,15 @@ one-step shift of the equations.</p>
 <!-- ===================================================================== -->
 <h2>4. Question 4: Trainable parameters and initialization</h2>
 
+<div class="plain">
+<p>A model is a big formula with many adjustable numbers, called <b>parameters</b> (like the knobs of a radio).
+Training will turn these knobs until the guesses are good. Before training, every knob needs a starting
+position. We use small random numbers (around 0, typically between &minus;0.04 and 0.04) for the weight tables,
+0 for the "shift" numbers (biases, $\beta$) and 1 for the "scale" numbers ($\gamma$). Small random values make
+every knob start slightly different, so they can learn different things.</p>
+<p>We also count the knobs. Example: a table with 65 rows and 64 columns has $65\cdot 64=4160$ numbers. Adding up
+all tables of the model gives 112,000, which must match the formula of the assignment.</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>Before any optimization (Assignment 2), every trainable tensor of the full GPT must exist with the right
 shape and a sensible starting value. Small Gaussian weights keep initial activations small and break the
@@ -455,6 +609,17 @@ $\beta$ (ln1, ln2 in each block, final). Initialized to one: all LayerNorm gains
 <!-- ===================================================================== -->
 <h2>5. Question 5: Token and positional embeddings</h2>
 
+<div class="plain">
+<p>The number of a character (for example "a" = 39) is only a name tag; 40 is not "more" than 39. So we give every
+character its own row in a table $W_E$: a list of $d$ numbers that training can adjust (an <b>embedding</b>).
+Looking up a character means taking its row.</p>
+<p>Word order matters ("dog bites man" is not "man bites dog"), but attention by itself does not know where a
+character stands. So a second table $W_P$ has one row per position (1st, 2nd, ..., 64th), and we add the
+position row to the character row.</p>
+<p>Example with 2 numbers per row: if "a" has row $(1, 0)$ and position 2 has row $(0.5, 0.5)$, then an "a" at
+position 2 is represented by $(1, 0)+(0.5, 0.5)=(1.5, 0.5)$. The same "a" at another position gets a different
+vector.</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>Integers are not meaningful inputs for a neural network (character 40 is not "twice" character 20).
 The token embedding gives every character its own learned vector of length $d$. Attention by itself
@@ -476,6 +641,13 @@ H^{(0)}=OW_E+W_P=\begin{bmatrix}0&amp;2\\1&amp;0\\2&amp;-1\end{bmatrix}+\begin{b
 <p>Only rows 2, 1, 4 of $W_E$ are used, so only these rows receive a gradient from this window; row 3
 (character 3 does not occur) gets exactly zero.</p>
 
+<div class="plain">
+<p>Training will ask: "if I change one number of the table a little, how does the result change?" (the
+<b>gradient</b>). For a lookup table the answer is simple. A row that was used in the window gets feedback from
+every place where it was used; a row that was not used gets no feedback (gradient 0). If "a" appears 5 times,
+row "a" collects 5 pieces of feedback, added together. Every window uses all position rows, so each position row
+collects one piece of feedback from each of the 32 windows.</p>
+</div>
 <p><b>Jacobians and gradient flow.</b> Write $H=OW_E+P$ with $P=W_P[1{:}T,:]$ and let $D=\partial\mathcal L/\partial H$. Then
 $dH=O\,dW_E+dP$ and</p>
 $$d\mathcal L=\operatorname{tr}(D^\top dH)=\operatorname{tr}\big((O^\top D)^\top dW_E\big)+\operatorname{tr}(D^\top dP)
@@ -535,6 +707,16 @@ letters); this is the expected sparsity of embedding gradients, not a bug.</p>
 <!-- ===================================================================== -->
 <h2>6. Question 6: Layer normalization</h2>
 
+<div class="plain">
+<p>Two teachers grade the same class: one gives scores between 80 and 100, the other between 20 and 40. To
+compare students fairly we convert each score list to "how far from the average, in units of the usual
+spread". Layer normalization does the same for every character vector: it subtracts the average of its $d$
+numbers and divides by their spread (standard deviation).</p>
+<p>Example: the vector $(1, 3)$ has average 2. Subtract it: $(-1, 1)$. The spread is 1, so the result stays
+$(-1, 1)$. The vector $(10, 30)$ gives the same result $(-1, 1)$: only the pattern is kept, not the size.</p>
+<p>After that, the model may stretch ($\gamma$) and shift ($\beta$) the result again in a learned way. A tiny
+number $\epsilon$ is added before dividing, so we never divide by zero.</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>Each token vector can have any scale and offset. LayerNorm re-centers every token row to mean 0 and rescales it to
 variance 1 across its $d$ features, then lets the model choose its own scale $\gamma$ and shift $\beta$. This keeps
@@ -560,6 +742,12 @@ on the other samples in the batch (and on the batch size). Normalizing over time
 statistics of position $t$ would contain future tokens $t'&gt;t$, which breaks causality, and the output would
 depend on the sequence length. Per-token normalization uses only that token's own $d$ features.</p>
 
+<div class="plain">
+<p>The derivative of normalization is trickier than it looks: changing one input number also changes the
+average and the spread of the whole row, and those affect every output. That is why the formula below has
+three parts: the direct effect, a correction for the average, and a correction for the spread. We check the
+formula against PyTorch's automatic derivative and against finite differences.</p>
+</div>
 <p><b>Componentwise derivative.</b> For one row: $\mu=\tfrac1d\sum_jx_j$, $c_j=x_j-\mu$, $v=\tfrac1d\sum_jc_j^2$, $s=\sqrt{v+\epsilon}$,
 $\hat x_j=c_j/s$, $y_j=\gamma_j\hat x_j+\beta_j$, upstream $g_j=\partial\mathcal L/\partial y_j$, and $q_j=g_j\gamma_j=\partial\mathcal L/\partial\hat x_j$.
 Using $\partial c_k/\partial x_j=\delta_{kj}-\tfrac1d$ and $\partial s/\partial x_j=\tfrac{1}{2s}\cdot\tfrac2d\sum_kc_k(\delta_{kj}-\tfrac1d)=\tfrac{c_j}{ds}$
@@ -648,6 +836,24 @@ error and only rounding error remains (it grows slightly as $h$ shrinks, $\sim\v
 <!-- ===================================================================== -->
 <h2>7. Question 7: Single-head causal self-attention</h2>
 
+<div class="plain">
+<p>When you read "The cat sat on the mat because it was tired", to understand "it" you look back and find
+"cat". Attention does this for every position: it looks at the earlier positions, decides how relevant each
+one is, and builds a mix of their information.</p>
+<ul>
+  <li>Each position makes a <b>query</b> ("what am I looking for?"), a <b>key</b> ("what do I contain?") and a
+      <b>value</b> ("what do I give if chosen?"). These are three vectors computed from the character's vector.</li>
+  <li>The <b>score</b> between position $i$ and position $j$ is how well the query of $i$ matches the key of $j$
+      (a dot product: multiply entry by entry and add).</li>
+  <li><b>Softmax</b> turns the scores of a row into positive weights that add up to 1, like percentages: a higher
+      score gets a bigger share.</li>
+  <li>The output of position $i$ is the weighted average of the values, using these weights.</li>
+  <li>The <b>causal mask</b> sets the weight of every later position to 0. Position 5 may look at positions 1&ndash;5,
+      never at 6. Otherwise, during training, the model could simply read the character it has to guess.</li>
+</ul>
+<p>Example with 3 positions: if row 3 of the weights is $(0.2, 0.3, 0.5)$, then output 3 = $0.2\cdot$value$_1$ +
+$0.3\cdot$value$_2$ + $0.5\cdot$value$_3$. Row 1 can only be $(1, 0, 0)$: the first position sees only itself.</p>
+</div>
 <h3><span class="step">1. Purpose.</span></h3>
 <p>Attention lets every position build its new representation as a weighted average of the representations of
 other positions, with weights computed from the content (query&ndash;key similarity). For next-character
@@ -666,6 +872,12 @@ softmax does not saturate. Subtracting $m_i$ does not change $A$ (it cancels bet
 but makes the largest exponent $e^0=1$, so nothing overflows. With the finite mask, $\exp(-10^9+\dots)$ underflows to
 exactly $0$ in floating point, so it behaves like the ideal $-\infty$.</p>
 
+<div class="plain">
+<p>Why the scaling by $\sqrt d$ and the "subtract the maximum" step? Scores that are too large make softmax give
+almost all weight to one position, which is bad for learning; dividing by $\sqrt d$ keeps scores moderate.
+Computers also overflow for $e^{1000}$; subtracting the row maximum first keeps every exponent $\le 0$ and does
+not change the weights (the same factor cancels above and below the fraction).</p>
+</div>
 <p><b>Causality proof.</b> Row $i$ of $F$ is $F_{i,:}=\sum_jA_{ij}(V)_{j,:}W_O$. For $j&gt;i$, $S_{ij}$ contains $-10^9$ (ideally
 $-\infty$), so $A_{ij}=0$ and $V_{j,:}$ has no effect. The remaining weights $A_{ij}$, $j\le i$, depend only on $S_{ik}$
 with $k\le i$ (masked entries contribute $0$ to the denominator), i.e. on $Q_{i,:}$ and $K_{k,:}$, $k\le i$. Since
@@ -706,6 +918,13 @@ $$AV_m=\begin{bmatrix}1&amp;2\\0.330238+3(0.669762)&amp;2(0.330238)\\0.248255+3(
 =\begin{bmatrix}1&amp;2\\2.339524&amp;0.660476\\0.993020&amp;2.510470\end{bmatrix}.$$
 <p>$A_{12}=A_{13}=A_{23}=0$ and $A\mathbf 1_3=\mathbf 1_3$.</p>
 
+<div class="plain">
+<p>To train attention we need the derivative with respect to every weight. We go backwards through the steps
+(output projection, weighted average, softmax, scores, projections), and at each step use the chain rule:
+"effect on the result = effect of this step &times; effect of the next step". The formulas below are these steps
+written as matrix products. We compare them with PyTorch's automatic derivatives; the difference is about
+$10^{-14}$, i.e. they are the same.</p>
+</div>
 <p><b>Matrix differential (one example).</b> With $G_F=\partial\mathcal L/\partial F$ and $F=ZW_O$: $d\mathcal L=\operatorname{tr}(G_F^\top(dZ\,W_O+Z\,dW_O))$, so</p>
 $$G_{W_O}=Z^\top G_F,\qquad G_Z=G_FW_O^\top .$$
 <p>From $Z=AV_m$: $G_A=G_ZV_m^\top$ and $G_{V_m}=A^\top G_Z$. The softmax acts on each row $a_i$ of $A$ with Jacobian
@@ -830,6 +1049,12 @@ tested points. $W_O$ enters $F$ linearly, hence its very small errors.</p>
 <!-- ===================================================================== -->
 <h2>8. Question 8: Integrated checks, Benchmark A and corpus Case A4</h2>
 
+<div class="plain">
+<p>This last part puts everything together. First a tiny example (3 characters, 2 numbers each) whose answer is
+known exactly, so we can compare the program with a hand calculation. Then the real Shakespeare text: we check
+the file, show a real input/target pair, and prove on real data that changing a later character never changes
+the result at earlier positions.</p>
+</div>
 <h3>Required benchmark A: deterministic embeddings and causal attention</h3>
 <p>$B=1$, $T=3$, $d=2$, $V=3$, $\epsilon=10^{-5}$, $X=[1,2,3]$ (0-based $[0,1,2]$), $O=I_3$, $W_P=0$,
 $W_E=\begin{bmatrix}1&amp;-1\\2&amp;0\\0&amp;2\end{bmatrix}$, $\gamma=[1,1]$, $\beta=[0,0]$, $W_Q=W_K=0$, $W_V=W_O=I_2$.</p>
