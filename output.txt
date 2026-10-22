@@ -1,0 +1,117 @@
+Python 3.14.0, PyTorch 2.14.1+cpu, seed 451, float64
+N = 1115394, V = 65
+vocabulary: "\n !$&',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+round-trip decode(encode(text)) == text: OK
+Q3 ABACA: codes [1, 2, 1, 3, 1], X = [[1, 2, 1], [2, 1, 3]], Y = [[2, 1, 3], [1, 3, 1]], shape (2, 3)
+N_tr = 1003854, N_va = 111540
+legal starts: train 1003790, val 111476 (both > 0, so each split is long enough for T = 64)
+leakage, split after sampling: 99.97% of val characters also in train windows, 99.80% of val windows fully seen in training
+leakage, contiguous split first: 0.00% and 0.00%
+train: X, Y shape (32, 64), starts in [24746, 920475], shift check OK
+val: X, Y shape (32, 64), starts in [707, 109456], shift check OK
+  W_E          (65, 64)
+  W_P          (64, 64)
+  0.W_QKV      (64, 192)
+  0.W_O        (64, 64)
+  0.W_1        (64, 256)
+  0.b_1        (1, 256)
+  0.W_2        (256, 64)
+  0.b_2        (1, 64)
+  0.ln1_gamma  (1, 64)
+  0.ln1_beta   (1, 64)
+  0.ln2_gamma  (1, 64)
+  0.ln2_beta   (1, 64)
+  1.W_QKV      (64, 192)
+  1.W_O        (64, 64)
+  1.W_1        (64, 256)
+  1.b_1        (1, 256)
+  1.W_2        (256, 64)
+  1.b_2        (1, 64)
+  1.ln1_gamma  (1, 64)
+  1.ln1_beta   (1, 64)
+  1.ln2_gamma  (1, 64)
+  1.ln2_beta   (1, 64)
+  lnf_gamma    (1, 64)
+  lnf_beta     (1, 64)
+  W_voc        (64, 65)
+P = 112000, formula 128V + 103680 = 112000
+all weights pooled: n = 110720, mean = 6.81e-05, var = 0.000399 (expected 0, 0.0004)
+z = x W: mean 3.74e-04, var 0.017934, sigma^2 ||x||^2 = 0.017936
+Q5 exercise H0 = [[0.0, 2.0], [2.0, 1.0], [1.0, 0.0]]
+Case A1: max |H - H_ref| = 1.73e-18
+  dJ/dW_E = [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [0.0, 0.0]]  (row 4 unused -> 0)
+  dJ/dW_P = [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]
+real batch: H0 shape (32, 64, 64), max |lookup - one-hot| = 0.00e+00
+  grads finite: True, nonzero W_E rows: 54/65, W_P grad = B = 32 everywhere
+Q6 h=(1,3): mean 2, var 1, LN = [-1.0, 1.0], with gamma/beta = [-1.0, -0.5]
+  eps=1e-5: [-0.9999900000749995, -0.5000024999812501], difference [9.999925000503396e-06, -2.499981250125849e-06]
+  random (B,T,d) rows: max |mean| = 1.1e-16, max |var - 1| = 2.0e-05
+  constant row: eps=1e-5 -> [0.0, 0.0, 0.0, 0.0], eps=0 -> [nan, nan, nan, nan]
+  real H0 rows: mean var before LN 7.7e-04, after LN 0.9867 (v / (v + eps) < 1 since v is small at init)
+  backward formula vs autograd (x, gamma, beta): ['8.9e-16', '0.0e+00', '0.0e+00']
+  finite difference h=1e-03: relative errors (x, gamma, beta) ['1.5e-06', '1.2e-13', '4.5e-13']
+  finite difference h=1e-04: relative errors (x, gamma, beta) ['1.1e-08', '6.1e-13', '3.2e-12']
+  finite difference h=1e-05: relative errors (x, gamma, beta) ['1.2e-10', '7.1e-11', '4.9e-11']
+Q7 explicit: QK^T =
+ tensor([[4., 2., 0.],
+        [2., 5., 2.],
+        [0., 2., 1.]], dtype=torch.float64) 
+ masked S =
+ tensor([[          2.8284,  -999999998.5858, -1000000000.0000],
+        [          1.4142,           3.5355,  -999999998.5858],
+        [          0.0000,           1.4142,           0.7071]],
+       dtype=torch.float64) 
+ A =
+ tensor([[1.0000, 0.0000, 0.0000],
+        [0.1070, 0.8930, 0.0000],
+        [0.1400, 0.5760, 0.2840]], dtype=torch.float64) 
+ A Vm =
+ tensor([[0.0000, 2.0000],
+        [1.7859, 2.8930],
+        [1.4359, 2.2920]], dtype=torch.float64)
+  row sums [1.0, 1.0, 1.0]
+Q7 verification: masked S =
+ tensor([[          0.7071, -1000000000.0000,  -999999999.2929],
+        [          0.0000,           0.7071,  -999999999.2929],
+        [          0.7071,           0.7071,           1.4142]],
+       dtype=torch.float64) 
+ A =
+ tensor([[1.0000, 0.0000, 0.0000],
+        [0.3302, 0.6698, 0.0000],
+        [0.2483, 0.2483, 0.5035]], dtype=torch.float64) 
+ A Vm =
+ tensor([[1.0000, 2.0000],
+        [2.3395, 0.6605],
+        [0.9930, 2.5105]], dtype=torch.float64)
+Benchmark A: H = [[1.0, -1.0], [2.0, 0.0], [0.0, 2.0]] row means [0.0, 1.0, 1.0] row vars [1.0, 1.0, 1.0]
+ U =
+ tensor([[ 1.0000, -1.0000],
+        [ 1.0000, -1.0000],
+        [-1.0000,  1.0000]], dtype=torch.float64) 
+ masked S =
+ tensor([[          0., -1000000000., -1000000000.],
+        [          0.,           0., -1000000000.],
+        [          0.,           0.,           0.]], dtype=torch.float64) 
+ A =
+ tensor([[1.0000, 0.0000, 0.0000],
+        [0.5000, 0.5000, 0.0000],
+        [0.3333, 0.3333, 0.3333]], dtype=torch.float64) 
+ F =
+ tensor([[ 1.0000, -1.0000],
+        [ 1.0000, -1.0000],
+        [ 0.3333, -0.3333]], dtype=torch.float64)
+  max error 1.1e-16, row-sum error 0.0e+00, largest future weight 0.0e+00
+  backward formulas vs autograd: {'W_QKV': '4.9e-15', 'W_O': '4.4e-16', 'U': '1.3e-14'}
+Case A2: F (2, 5, 4), A (2, 5, 5), row-sum error 0.0e+00, largest future weight 0.0e+00
+  perturb last token: rows 0-3 change 0.0e+00, row 4 changes 5.9e-04; vectorized vs per-sample 4.3e-19
+Case A3 (B,T,d,V)=(1,3,2,4): finite OK, FD delta=1e-05 rel err W_E 1.3e-10, W_P 7.3e-09, W_QKV 1.6e-09, W_O 1.0e-12
+Case A3 (B,T,d,V)=(2,5,4,7): finite OK, FD delta=1e-05 rel err W_E 1.9e-10, W_P 1.0e-10, W_QKV 1.5e-10, W_O 2.7e-12
+Case A3 (B,T,d,V)=(4,8,8,12): finite OK, FD delta=1e-05 rel err W_E 1.9e-09, W_P 5.5e-10, W_QKV 5.4e-09, W_O 3.3e-13
+Case A3 (B,T,d,V)=(1,1,4,5) (T=1): finite OK, FD delta=1e-05 rel err W_E 5.2e-11, W_P 3.3e-10, W_QKV 9.6e-13, W_O 1.5e-12
+Case A3 (B,T,d,V)=(2,6,4,3) (repeated char): finite OK, FD delta=1e-05 rel err W_E 6.2e-10, W_P 2.0e-09, W_QKV 3.6e-10, W_O 1.8e-11
+real batch trace: (BT,d) (2048, 64) -> (BT,3d) (2048, 192) -> (B,T,3d) (32, 64, 192) -> S, A (B,T,T) (32, 64, 64) -> F (B,T,d)
+  F shape (32, 64, 64), finite True
+Case A4: tiny_shakespeare.txt, N = 1115394, V = 65, SHA-256 = 86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed
+  decoded X[0] = 'y and undoubted champions;\nTwo Cliffords, as the father and the '
+  decoded Y[0] = ' and undoubted champions;\nTwo Cliffords, as the father and the s'
+  real batch: F (32, 64, 64); change last char -> positions 0..62 change 0.0e+00, position 63 changes 1.8e-03
