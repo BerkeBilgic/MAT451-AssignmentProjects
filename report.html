@@ -1,0 +1,956 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assignment 1 Report</title>
+<script>
+  window.MathJax = { tex: { inlineMath: [["$", "$"], ["\\(", "\\)"]] } };
+</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.js"></script>
+<style>
+  :root {
+    --text: #1a1a1a;
+    --muted: #555;
+    --rule: #c8c8c8;
+    --code-bg: #f4f4f2;
+    --accent: #1f4e79;
+  }
+  @page { size: A4; margin: 18mm 16mm; }
+  body {
+    background: #fff;
+    color: var(--text);
+    font: 11pt/1.5 Georgia, "Times New Roman", serif;
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 24px 16px 64px;
+  }
+  h1 { font-size: 20pt; margin: 0 0 4px; }
+  h2 { font-size: 15pt; color: var(--accent); border-bottom: 1px solid var(--rule); padding-bottom: 3px; margin-top: 36px; }
+  h3 { font-size: 12pt; margin: 22px 0 6px; }
+  .subtitle { color: var(--muted); margin: 0 0 24px; }
+  .step { font-variant: small-caps; color: var(--accent); font-weight: bold; }
+  pre {
+    background: var(--code-bg);
+    border-left: 3px solid var(--accent);
+    padding: 8px 12px;
+    font: 9pt/1.4 Consolas, "Courier New", monospace;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    break-inside: avoid;
+  }
+  code { font: 9.5pt Consolas, "Courier New", monospace; background: var(--code-bg); padding: 0 3px; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; margin: 10px 0 16px; font-size: 10pt; break-inside: avoid; }
+  th, td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); }
+  td.num { text-align: right; font-family: Consolas, "Courier New", monospace; }
+  ul, ol { padding-left: 22px; }
+  .box { border: 1px solid var(--rule); padding: 8px 12px; margin: 10px 0; break-inside: avoid; }
+  .leak { border: 1px solid #b0413e; border-left: 5px solid #b0413e; background: #fbf1f0; padding: 4px 14px; margin: 12px 0; }
+  @media print { h2 { break-after: avoid; } h3 { break-after: avoid; } }
+</style>
+</head>
+<body>
+
+<h1>Assignment 1: Character-Level GPT Foundations</h1>
+<p class="subtitle">MAT 451E Mathematical Foundations of Large Language Models, Fall 2026<br>
+Berke Bilgiç. Implementation: Python 3.14.0 + PyTorch 2.14.1 (CPU), file <code>gpt_a1.py</code></p>
+
+<h2>0. Setup and reproducibility</h2>
+<p>Everything (functions and checks) lives in one script, <code>gpt_a1.py</code>. Running
+<code>python gpt_a1.py</code> executes every test in the order of this report; each check is an
+<code>assert</code>, so a clean exit means all of them passed. The console output used for the numbers
+below is saved as <code>output.txt</code>.</p>
+<table>
+  <tr><th>Item</th><th>Value</th></tr>
+  <tr><td>Language, libraries</td><td>Python 3.14.0, PyTorch 2.14.1+cpu (no other dependency)</td></tr>
+  <tr><td>Floating-point precision</td><td>float64 for every tensor (also for derivative checks)</td></tr>
+  <tr><td>Random seed</td><td><code>torch.manual_seed(451)</code>, reset before each seeded case</td></tr>
+  <tr><td>Corpus</td><td><code>tiny_shakespeare.txt</code>, N = 1,115,394 characters, V = 65</td></tr>
+  <tr><td>SHA-256</td><td><code>86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed</code></td></tr>
+  <tr><td>Split</td><td>N<sub>tr</sub> = 1,003,854, N<sub>va</sub> = 111,540</td></tr>
+  <tr><td>Hyperparameters</td><td>B = 32, T = 64, d = 64, L = 2, &sigma; = 0.02, &epsilon; = 10<sup>&minus;5</sup>, mask value &minus;10<sup>9</sup></td></tr>
+  <tr><td>Index convention</td><td>0-based (Python); the assignment's 1-based indices are shifted by one</td></tr>
+</table>
+
+<!-- ===================================================================== -->
+<h2>1. Question 1: Corpus and contiguous data split</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>The model learns from the training part and is judged on the validation part. For that judgement to be
+honest, no validation character may ever be seen as a training input or target. So we (a) build one
+character vocabulary for the whole corpus, (b) encode the full text to integers, (c) cut the integer sequence
+once, chronologically, at 90%, and only then (d) sample length-$T$ windows, each wholly inside one part.
+The corpus is a single sequence of $N$ character tokens, not $N$ independent samples, which is why the cut
+is made in corpus order.</p>
+
+<h3><span class="step">2. Mathematics.</span></h3>
+<p>Let the corpus be $(s_1,\dots,s_N)$ and let $\mathcal V=\{c_1&lt;\dots&lt;c_V\}$ be its sorted distinct characters.
+The encoding $f(c_k)=k-1$ is a bijection $\mathcal V\to\{0,\dots,V-1\}$ (0-based in Python), with
+$x_i=f(s_i)$ and $f^{-1}(x_i)=s_i$. The contiguous split is</p>
+$$N_{tr}=\lfloor 0.9N\rfloor,\qquad N_{va}=N-N_{tr},\qquad D_{tr}=(x_1,\dots,x_{N_{tr}}),\qquad D_{va}=(x_{N_{tr}+1},\dots,x_N).$$
+<p>A window starting at local (0-based) position $r$ of a split of length $M$ uses</p>
+$$X_{b,t}=D[r_b+t],\qquad Y_{b,t}=D[r_b+t+1],\qquad t=0,\dots,T-1 .$$
+<p>The largest index touched is the last target, $r+T$. It must exist inside the split:
+$r+T\le M-1 \iff r\le M-T-1$. Together with $r\ge 0$ there are exactly $M-T$ legal starts, which requires
+$M>T$. A length-$T$ input therefore needs $T+1$ consecutive characters: $T$ inputs plus one extra label.</p>
+<p>For our corpus: $N_{tr}=\lfloor 0.9\cdot 1{,}115{,}394\rfloor=\lfloor 1{,}003{,}854.6\rfloor=1{,}003{,}854$ and
+$N_{va}=111{,}540$. Both are much larger than $T=64$, so both splits admit windows
+($1{,}003{,}790$ and $111{,}476$ legal starts).</p>
+
+<h3><span class="step">3. Code.</span></h3>
+<pre><code>def load_corpus(path=HERE / "tiny_shakespeare.txt"):
+    return Path(path).read_text(encoding="utf-8", newline="")
+
+def build_vocab(text):
+    idx_to_char = sorted(set(text))
+    char_to_idx = {c: i for i, c in enumerate(idx_to_char)}
+    return idx_to_char, char_to_idx
+
+def encode(text, char_to_idx):
+    return [char_to_idx[c] for c in text]
+
+def decode(ids, idx_to_char):
+    return "".join(idx_to_char[i] for i in ids)
+
+def split_data(ids):
+    data = torch.tensor(ids, dtype=torch.long)
+    n_tr = len(data) * 9 // 10
+    return data[:n_tr], data[n_tr:]
+
+def get_batch(data, B, T):
+    """B random windows from ONE split: X = data[r:r+T], Y = data[r+1:r+T+1]."""
+    M = len(data)
+    assert M &gt; T, f"split length {M} too short for T = {T}"
+    r = torch.randint(0, M - T, (B,))  # legal starts 0..M-T-1, i.e. M-T choices
+    X = torch.stack([data[i:i + T] for i in r])
+    Y = torch.stack([data[i + 1:i + T + 1] for i in r])
+    return X, Y, r</code></pre>
+
+<h3><span class="step">4. How the code implements the equations.</span></h3>
+<ul>
+  <li><code>read_text(encoding="utf-8", newline="")</code>: reads the file byte-exact; <code>newline=""</code> stops Python
+  from translating line endings, so whitespace, line breaks and punctuation are preserved (no silent normalization).</li>
+  <li><code>sorted(set(text))</code>: the distinct characters in sorted (Unicode) order, i.e. $\mathcal V$. The list index of a
+  character is its code, so <code>idx_to_char</code> is $f^{-1}$ and the dictionary <code>char_to_idx</code> is $f$.
+  Sorting makes the mapping deterministic: the same file always gives the same codes.</li>
+  <li><code>encode</code> / <code>decode</code>: apply $f$ and $f^{-1}$ character by character. Because $f$ is a bijection,
+  <code>decode(encode(s)) == s</code>.</li>
+  <li><code>split_data</code>: converts the code list to a 1-D integer tensor of length $N$ (<code>torch.long</code>, the type
+  PyTorch needs for indexing). <code>len * 9 // 10</code> computes $\lfloor 0.9N\rfloor$ in exact integer arithmetic (no
+  floating-point rounding of $0.9$). The two slices are the contiguous parts $D_{tr}$ (first $N_{tr}$ tokens) and
+  $D_{va}$ (the rest); nothing is shuffled.</li>
+  <li><code>get_batch</code> is called with one split only, so a window can never cross the boundary.
+  <code>torch.randint(0, M - T, (B,))</code> draws $B$ starts uniformly; the upper bound is exclusive, giving exactly
+  $\{0,\dots,M-T-1\}$, the $M-T$ legal starts derived above. Each <code>data[i:i+T]</code> is a length-$T$ vector, and
+  <code>torch.stack</code> puts the $B$ rows on top of each other: <code>X</code> and <code>Y</code> have shape $B\times T$.
+  <code>Y</code> uses the same starts shifted by one. The <code>assert M &gt; T</code> is the "split long enough" check.</li>
+</ul>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<pre><code>assert decode(ids, idx_to_char) == text
+train, val = split_data(ids)
+assert N_tr + N_va == N
+for name, part in [("train", train), ("val", val)]:
+    X, Y, r = get_batch(part, B, T)
+    assert X.shape == Y.shape == (B, T)
+    assert (r + T &lt;= len(part) - 1).all()          # last target stays inside the split
+    for b in range(B):                               # Y[b, t] is the character after X[b, t]
+        assert torch.equal(X[b], part[r[b]:r[b] + T])
+        assert torch.equal(Y[b], part[r[b] + 1:r[b] + T + 1])</code></pre>
+<table>
+  <tr><th>Quantity</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>$N$</td><td>corpus length</td><td class="num">1,115,394</td></tr>
+  <tr><td>$V$</td><td>distinct characters</td><td class="num">65</td></tr>
+  <tr><td>$N_{tr}$</td><td>$\lfloor 0.9N\rfloor$ = 1,003,854</td><td class="num">1,003,854</td></tr>
+  <tr><td>$N_{va}$</td><td>$N-N_{tr}$ = 111,540</td><td class="num">111,540</td></tr>
+  <tr><td>$N_{tr}+N_{va}=N$</td><td>true</td><td>true (assert)</td></tr>
+  <tr><td>decode(encode(text)) = text</td><td>true</td><td>true (assert)</td></tr>
+  <tr><td>train batch: shape, start range</td><td>$32\times 64$, $r\le 1{,}003{,}789$</td><td>$32\times 64$, $r\in[24746, 920475]$</td></tr>
+  <tr><td>val batch: shape, start range</td><td>$32\times 64$, $r\le 111{,}475$</td><td>$32\times 64$, $r\in[707, 109456]$</td></tr>
+  <tr><td>every $Y_{b,t}$ = next source char of $X_{b,t}$</td><td>all $32\cdot 64$ positions, both splits</td><td>true (assert)</td></tr>
+</table>
+<p>The vocabulary (65 symbols) is
+<code>\n !$&amp;',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz</code>: newline, space, 10 punctuation
+marks, the digit 3, and the 52 letters.</p>
+
+<h3>Data leakage: why splitting after window sampling is wrong</h3>
+<div class="leak">
+<p><b>Data leakage</b> means that information from the validation set reaches training. The validation score
+then measures how well the model <i>remembers</i> text it was fitted on, not how well it <i>generalizes</i> to unseen
+text, and it is too optimistic. Every decision based on it (choosing hyperparameters, stopping training,
+comparing models) is then based on a wrong number.</p>
+<p><b>Why windows leak.</b> Two windows starting at $r$ and $r+k$ ($0&lt;k&lt;T$) share $T-k$ of their characters;
+neighbouring starts share $T-1=63$ of 64. Windows are therefore not independent samples. Suppose we first
+sample windows from the whole corpus and then put a random 10% of them into validation. A validation window
+starting at $r$ almost surely has training windows starting at $r-1$, $r+1$, $r+2,\dots$: the model is trained on
+the same characters, in the same order, with the same next-character targets that it is later tested on.
+A window that straddles a boundary would even contain both kinds of characters at once.</p>
+<p><b>Why the contiguous split prevents it.</b> We cut the encoded sequence once at $N_{tr}$ and sample windows only
+inside one part. Every training window (inputs and target) lies in global positions $0,\dots,N_{tr}-1$ and every
+validation window in $N_{tr},\dots,N-1$, so the two sets share no character position by construction.</p>
+</div>
+<p><b>Measured leakage.</b> To show the size of the effect we simulate the windows of 5,000 batches
+($5000\times 32=160{,}000$ windows of $T+1=65$ characters) in both ways, using a separate random generator with seed 451
+(so the rest of the script's random stream is unchanged), and measure how much of the validation text was also
+inside training windows:</p>
+<pre><code>def leak_fraction(tr_starts, va_starts, N, T):
+    seen = torch.zeros(N, dtype=torch.bool)
+    seen[(tr_starts[:, None] + torch.arange(T + 1)).flatten()] = True
+    hit = seen[va_starts[:, None] + torch.arange(T + 1)]  # (n_val, T + 1)
+    return hit.float().mean().item(), hit.all(1).float().mean().item()
+
+starts = torch.randint(0, N - T, (n_win,), generator=gen)
+is_val = torch.rand(n_win, generator=gen) &lt; 0.1          # (a) sample first, then assign 10% to val
+leak_a = leak_fraction(starts[~is_val], starts[is_val], N, T)
+tr_b = torch.randint(0, N_tr - T, (n_win * 9 // 10,), generator=gen)   # (b) split first, sample inside
+va_b = N_tr + torch.randint(0, N_va - T, (n_win // 10,), generator=gen)
+leak_b = leak_fraction(tr_b, va_b, N, T)</code></pre>
+<p><code>seen</code> marks every corpus position used by at least one training window: <code>tr_starts[:, None] + arange(T+1)</code>
+is an $n_{tr}\times(T+1)$ matrix of positions (row = window), flattened and used as an index. Indexing <code>seen</code> with the
+validation positions gives a boolean matrix <code>hit</code>; its mean is the share of validation characters already
+seen in training, and <code>hit.all(1)</code> marks validation windows whose 65 characters were <i>all</i> seen.</p>
+<table>
+  <tr><th>Method</th><th>Validation characters also in training windows</th><th>Validation windows completely seen in training</th></tr>
+  <tr><td>(a) sample windows, then split them randomly</td><td class="num"><b>99.97%</b></td><td class="num"><b>99.80%</b></td></tr>
+  <tr><td>(b) contiguous split, then sample (ours)</td><td class="num">0.00%</td><td class="num">0.00% (assert)</td></tr>
+</table>
+<p>With method (a), practically the whole validation set is text the model was trained on, so its
+validation loss would be close to its training loss even if the model only memorized. The value is
+consistent with a simple estimate: $144{,}000$ training windows cover $144{,}000\cdot 65/N\approx 8.4$ times the corpus,
+so a given position is missed with probability $\approx e^{-8.4}\approx 0.02\%$. With our contiguous split the leakage is
+exactly zero.</p>
+
+<!-- ===================================================================== -->
+<h2>2. Question 2: Which data-splitting method is most appropriate?</h2>
+<table>
+  <tr><th>Method</th><th>Sequence order</th><th>Overlap / leakage</th><th>Representativeness of validation</th><th>Reliability of evaluation</th></tr>
+  <tr><td>(i) Contiguous 90/10 split</td><td>Fully kept in both parts</td>
+      <td>None (one boundary; no window crosses it)</td>
+      <td>Only the last 10% of the text: some plays/speakers appear only there</td>
+      <td>Honest, but one fixed split gives one estimate that may be shifted by topic</td></tr>
+  <tr><td>(ii) Random individual characters</td><td>Destroyed: neighbours land in different sets</td>
+      <td>Extreme: every validation character's context is training text</td>
+      <td>Same character frequencies, but no usable contiguous context</td>
+      <td>Useless: windows cannot be built inside validation without training characters</td></tr>
+  <tr><td>(iii) Random overlapping windows</td><td>Kept inside each window</td>
+      <td>Severe: neighbouring windows share up to $T-1$ characters across sets; measured 99.97% of validation characters seen in training (Question 1)</td>
+      <td>Looks representative (random over the whole corpus)</td>
+      <td>Over-optimistic: measures memorization, not generalization</td></tr>
+  <tr><td>(iv) Non-overlapping blocks, then assign blocks</td><td>Kept inside each block</td>
+      <td>Small: only at block edges (fixable with a gap of $T$ characters)</td>
+      <td>Good: validation is spread over the whole corpus</td>
+      <td>Good and less topic-biased than (i), if edges are handled</td></tr>
+</table>
+<p><b>Why (i) is appropriate here.</b> Tiny Shakespeare is one continuous text, and the model is autoregressive:
+it predicts $x_t$ from the preceding characters. A single cut keeps every training and validation context
+natural and makes leakage impossible with no extra bookkeeping. It is also exactly reproducible (no
+randomness in the split itself), which matters because Assignment 2 reuses it.</p>
+<p><b>Limitation.</b> The validation part is just the end of the file, so it covers only a few plays and speakers.
+Its style may differ from the average of the corpus (a distribution shift), and with a single split there is
+no estimate of how much the validation score would vary under a different cut.</p>
+<p><b>Alternative for a larger multi-document corpus.</b> Split by document (group split): assign whole
+documents (plays, books, web pages) to train or validation, possibly stratified by source or author, and remove
+near-duplicate documents across the sets. Inside each set, windows are sampled as here. If documents are very
+long, use method (iv) with a buffer of at least $T$ characters between blocks of different sets.</p>
+<p><b>Why the split must come before building windows.</b> Windows overlap, so a window is not an independent
+sample; the independent unit is the character position in the sequence. The split must therefore be a
+partition of positions. Building windows first and then assigning them partitions windows, not positions,
+and the same positions end up on both sides (case iii). Splitting first guarantees that every input and every
+target of a validation window lies in $D_{va}$.</p>
+
+<!-- ===================================================================== -->
+<h2>3. Question 3: Configuration and shifted input&ndash;target windows</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>A character-level GPT does not label a whole passage; at every position it predicts the next character.
+The batch constructor must therefore produce, for many positions at once, the pair (preceding characters,
+next character). Assignment 1 fixes the shapes used by all later components:
+$B=32$ windows per batch, context length $T=64$, feature width $d=64$. There is no epoch count, learning rate
+or optimizer here; batches are only used to test data construction and tensor dimensions.</p>
+
+<h3><span class="step">2. Mathematics.</span></h3>
+<p><b>Autoregressive factorization.</b> By the chain rule of probability, any joint distribution of the encoded
+sequence can be written exactly as a product of next-symbol conditionals:</p>
+$$p_\theta(x_1,\dots,x_N)=p_\theta(x_1)\prod_{t=2}^{N}p_\theta(x_t\mid x_1,\dots,x_{t-1}).$$
+<p>A fixed-context model approximates each factor using only the most recent $T$ characters,
+$p_\theta(x_t\mid x_1,\dots,x_{t-1})\approx p_\theta(x_t\mid x_{t-T},\dots,x_{t-1})$. Learning the model therefore
+means learning one conditional distribution over $V$ symbols, applied at every position.</p>
+
+<p><b>Number of start positions.</b> In 1-based indexing, a window starting at $r$ uses inputs
+$x_r,\dots,x_{r+T-1}$ and targets $x_{r+1},\dots,x_{r+T}$. The last index $r+T$ must satisfy $r+T\le n$, so
+$r\le n-T$; with $r\ge 1$ the legal starts are $\{1,\dots,n-T\}$, i.e. exactly $n-T$ of them (0-based: $\{0,\dots,n-T-1\}$,
+the same count). This is positive only if $n&gt;T$, so each split must contain at least $T+1$ characters.</p>
+
+<p><b>Shifted target matrix.</b> With starts $r_1,\dots,r_B$,</p>
+$$X=\begin{bmatrix}x_{r_1}&amp;x_{r_1+1}&amp;\cdots&amp;x_{r_1+T-1}\\ \vdots&amp;&amp;&amp;\vdots\\ x_{r_B}&amp;x_{r_B+1}&amp;\cdots&amp;x_{r_B+T-1}\end{bmatrix},\qquad
+Y=\begin{bmatrix}x_{r_1+1}&amp;x_{r_1+2}&amp;\cdots&amp;x_{r_1+T}\\ \vdots&amp;&amp;&amp;\vdots\\ x_{r_B+1}&amp;x_{r_B+2}&amp;\cdots&amp;x_{r_B+T}\end{bmatrix}\in\{0,\dots,V-1\}^{B\times T}.$$
+<p>Entry $Y_{b,t}=x_{r_b+t+1}$ is the character that follows the prefix $X_{b,0},\dots,X_{b,t}$. So one window
+contains $T$ prediction problems with context lengths $1,2,\dots,T$:</p>
+$$\big(X_{b,0}\big)\mapsto Y_{b,0},\quad \big(X_{b,0},X_{b,1}\big)\mapsto Y_{b,1},\quad\dots,\quad \big(X_{b,0},\dots,X_{b,T-1}\big)\mapsto Y_{b,T-1}.$$
+<p>Every position is a one-step-ahead test, and together they cover all the factors of the factorization
+above that fall inside the window. Inside a window $Y_{b,t}=X_{b,t+1}$ for $t&lt;T-1$; only the last target
+$Y_{b,T-1}$ is a character that is not in $X$. The causal mask of Question 7 is what keeps position $t$ from
+looking at $X_{b,t+1}=Y_{b,t}$, i.e. from seeing its own answer.</p>
+
+<p><b>Why the contiguous split avoids mixing overlapping windows.</b> Windows overlap heavily (starts $r$ and
+$r+1$ share $T-1$ characters). Because the cut is made once in the sequence and windows are drawn only inside
+one part (Question 1), all characters of a training window come from $D_{tr}$ and all characters of a
+validation window from $D_{va}$. No overlapping pair can be split across the two sets.</p>
+
+<h3><span class="step">3. Small encoding exercise: "ABACA".</span></h3>
+<p>Alphabet $(A,B,C)$, so $V=3$ and $f(A)=1,\ f(B)=2,\ f(C)=3$ (1-based). The sequence has $N=5$ characters.</p>
+<ul>
+  <li>Encoded vector: $x=(1,2,1,3,1)$.</li>
+  <li>Input window of length 3 starting at the first character: $(x_1,x_2,x_3)=(1,2,1)$, i.e. "ABA".</li>
+  <li>Target window: $(x_2,x_3,x_4)=(2,1,3)$, i.e. "BAC". Read position by position: after "A" comes "B",
+      after "AB" comes "A", after "ABA" comes "C".</li>
+  <li>Legal starts: $n-T=5-3=2$, namely $r\in\{1,2\}$. A batch of two windows uses both:</li>
+</ul>
+$$X=\begin{bmatrix}1&amp;2&amp;1\\2&amp;1&amp;3\end{bmatrix},\qquad Y=\begin{bmatrix}2&amp;1&amp;3\\1&amp;3&amp;1\end{bmatrix},\qquad X,Y\in\mathbb{Z}^{2\times 3}\ (B\times T).$$
+<p><b>$V$ versus $N$.</b> $V$ counts <i>distinct</i> symbols (here 3; Tiny Shakespeare 65). It fixes the size of the
+vocabulary-dependent parameters ($W_E$ is $V\times d$, the output layer predicts $V$ probabilities). $N$ counts
+<i>all</i> characters with repetition (here 5; Tiny Shakespeare 1,115,394). It is the amount of data and decides how
+many windows exist; it does not change the number of parameters. "ABACA" has $N=5$ but $V=3$ because "A"
+occurs three times.</p>
+<p>The exercise is also run in code (0-based codes from <code>build_vocab</code>, plus 1 to match the 1-based
+notation above):</p>
+<pre><code>x = torch.tensor(encode("ABACA", build_vocab("ABACA")[1])) + 1
+n, T_ex = len(x), 3
+X_ex = torch.stack([x[r:r + T_ex] for r in range(n - T_ex)])  # all n - T = 2 legal starts
+Y_ex = torch.stack([x[r + 1:r + T_ex + 1] for r in range(n - T_ex)])
+assert x.tolist() == [1, 2, 1, 3, 1]
+assert X_ex.tolist() == [[1, 2, 1], [2, 1, 3]] and Y_ex.tolist() == [[2, 1, 3], [1, 3, 1]]</code></pre>
+
+<h3><span class="step">4. How the code implements the equations.</span></h3>
+<ul>
+  <li><code>build_vocab("ABACA")</code> gives <code>idx_to_char = ['A','B','C']</code>, so sorted order defines $f$;
+      <code>[1]</code> picks the dictionary <code>char_to_idx</code>. <code>encode</code> returns 0-based codes $[0,1,0,2,0]$, and <code>+ 1</code>
+      converts to the 1-based notation of the assignment. In the main model we keep 0-based codes everywhere,
+      which is consistent because <code>W_E[X]</code> uses the same 0-based rows.</li>
+  <li><code>range(n - T_ex)</code> enumerates exactly the $n-T$ legal 0-based starts $\{0,1\}$; the slices
+      <code>x[r:r+T]</code> and <code>x[r+1:r+T+1]</code> are the input and the one-step-shifted target. This is the same rule that
+      <code>get_batch</code> applies with random starts (Question 1); here all starts are used so the answer is deterministic.</li>
+  <li>For the corpus, the configuration is set once in the script: <code>B, T = 32, 64</code> and <code>d = 64</code> inside
+      <code>init_params</code>. <code>get_batch</code> asserts <code>M &gt; T</code> before sampling, which is the "split long enough" check.</li>
+</ul>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<table>
+  <tr><th>Check</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>ABACA codes</td><td>(1, 2, 1, 3, 1)</td><td>[1, 2, 1, 3, 1]</td></tr>
+  <tr><td>ABACA $X$, $Y$, shape</td><td>[[1,2,1],[2,1,3]], [[2,1,3],[1,3,1]], $2\times 3$</td><td>identical, (2, 3)</td></tr>
+  <tr><td>Legal starts, train</td><td>$N_{tr}-T=1{,}003{,}790&gt;0$</td><td class="num">1,003,790</td></tr>
+  <tr><td>Legal starts, validation</td><td>$N_{va}-T=111{,}476&gt;0$</td><td class="num">111,476</td></tr>
+  <tr><td>Corpus batch shapes</td><td>$X,Y$: $32\times 64$</td><td>(32, 64) for train and validation</td></tr>
+  <tr><td>$Y_{b,t}$ = next character of $X_{b,t}$</td><td>all positions</td><td>true (assert, Question 1)</td></tr>
+</table>
+<p>A decoded real pair (from Case A4) shows the shift directly:</p>
+<pre><code>X[0] = 'y and undoubted champions;\nTwo Cliffords, as the father and the '
+Y[0] = ' and undoubted champions;\nTwo Cliffords, as the father and the s'</code></pre>
+<p>$Y$ is $X$ without its first character plus the next character of the source text ("s"), exactly the
+one-step shift of the equations.</p>
+
+<!-- ===================================================================== -->
+<h2>4. Question 4: Trainable parameters and initialization</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>Before any optimization (Assignment 2), every trainable tensor of the full GPT must exist with the right
+shape and a sensible starting value. Small Gaussian weights keep initial activations small and break the
+symmetry between units; zero biases add no offset; LayerNorm gains of one and offsets of zero make each
+normalization start as pure standardization. Initialization is a starting point, not something learned from
+the corpus. Assignment 1 only <i>uses</i> the embeddings, the first LayerNorm and the attention of block 0, but
+all tensors are created now so the count can be verified and reused.</p>
+
+<h3><span class="step">2. Mathematics: parameter count.</span></h3>
+<p>(i) Embedding tables: $W_E\in\mathbb R^{V\times d}$ and $W_P\in\mathbb R^{T\times d}$ give $Vd+Td$.</p>
+<p>(ii) Attention and feed-forward matrices of one block (no QKV or output-projection biases):</p>
+$$\underbrace{3d^2}_{W_{QKV}:\,d\times 3d}+\underbrace{d^2}_{W_O:\,d\times d}+\underbrace{4d^2}_{W_1:\,d\times 4d}+\underbrace{4d^2}_{W_2:\,4d\times d}+\underbrace{(4d+d)}_{b_1:\,1\times 4d,\ b_2:\,1\times d}.$$
+<p>(iii) Two LayerNorm pairs per block: four $1\times d$ vectors, $4d$. So one block holds</p>
+$$3d^2+d^2+4d^2+4d^2+(4d+d)+4d=12d^2+9d .$$
+<p>(iv) Final LayerNorm ($2d$) and untied vocabulary projection $W_{voc}\in\mathbb R^{d\times V}$ ($dV$). In total</p>
+$$P=Vd+Td+L(12d^2+9d)+2d+dV=2Vd+Td+L(12d^2+9d)+2d .$$
+<p>For $d=T=64$, $L=2$: $2\cdot 64V=128V$, $Td=4096$, $12d^2+9d=49152+576=49728$, $L\cdot 49728=99456$, $2d=128$, so
+$P=128V+4096+99456+128=128V+103680$. With $V=65$: $P=8320+103680=\mathbf{112000}$.</p>
+<p><b>Untied versus tied output layer.</b> $W_{voc}$ maps a $d$-dimensional feature to $V$ logits, so it has its own
+$d\cdot V$ entries; that is why the vocabulary size appears twice ($2Vd$). Tying would set $W_{voc}=W_E^\top$ (the
+same numbers used in both places), removing $dV$ parameters: $P_{tied}=Vd+Td+L(12d^2+9d)+2d=64V+103680=107840$
+for $V=65$. Weight tying is not implemented.</p>
+
+<p><b>Initialization statistics.</b> A single weight $W_{ij}\sim\mathcal N(0,\sigma^2)$ has $\mathbb E[W_{ij}]=0$ and
+$\operatorname{Var}(W_{ij})=\sigma^2=0.0004$. For a fixed input row $x\in\mathbb R^d$ and one output unit
+$z=\sum_{i=1}^d x_iW_i$ with independent $W_i$:</p>
+$$\mathbb E[z]=\sum_i x_i\,\mathbb E[W_i]=0,\qquad \operatorname{Var}(z)=\sum_i x_i^2\operatorname{Var}(W_i)=\sigma^2\lVert x\rVert_2^2 .$$
+<p>For a standardized input ($\lVert x\rVert^2\approx d$) this is $\sigma^2 d=0.0256$, a standard deviation of 0.16:
+outputs start small. Initialized to zero: $b_1^{(\ell)}, b_2^{(\ell)}$ and all LayerNorm offsets
+$\beta$ (ln1, ln2 in each block, final). Initialized to one: all LayerNorm gains $\gamma$. All other tensors
+($W_E, W_P, W_{QKV}, W_O, W_1, W_2, W_{voc}$) are $\mathcal N(0, 0.02^2)$.</p>
+
+<h3><span class="step">3. Code.</span></h3>
+<pre><code>def init_params(V, T=64, d=64, L=2, sigma=0.02, dtype=torch.float64):
+    """All trainable tensors: weights ~ N(0, sigma^2), biases = 0, LN gains = 1, no QKV/W_O biases."""
+    def weight(*shape):
+        return torch.randn(*shape, dtype=dtype) * sigma
+
+    def zeros(n):
+        return torch.zeros(1, n, dtype=dtype)
+
+    def ones(n):
+        return torch.ones(1, n, dtype=dtype)
+
+    p = {"W_E": weight(V, d), "W_P": weight(T, d)}
+    for l in range(L):
+        p[f"{l}.W_QKV"] = weight(d, 3 * d)
+        p[f"{l}.W_O"] = weight(d, d)
+        p[f"{l}.W_1"], p[f"{l}.b_1"] = weight(d, 4 * d), zeros(4 * d)
+        p[f"{l}.W_2"], p[f"{l}.b_2"] = weight(4 * d, d), zeros(d)
+        p[f"{l}.ln1_gamma"], p[f"{l}.ln1_beta"] = ones(d), zeros(d)
+        p[f"{l}.ln2_gamma"], p[f"{l}.ln2_beta"] = ones(d), zeros(d)
+    p["lnf_gamma"], p["lnf_beta"] = ones(d), zeros(d)
+    p["W_voc"] = weight(d, V)
+    for t in p.values():
+        t.requires_grad_()  # leaf tensors: autograd will fill t.grad
+    return p</code></pre>
+
+<h3><span class="step">4. How the code implements the equations.</span></h3>
+<ul>
+  <li><code>torch.randn(*shape) * sigma</code>: <code>randn</code> draws independent $\mathcal N(0,1)$ entries; multiplying by
+      $\sigma$ gives $\mathcal N(0,\sigma^2)$. <code>zeros</code>/<code>ones</code> build $1\times n$ rows, matching the $1\times d$ shape of
+      $\gamma,\beta$ and biases in the assignment (they broadcast over the $T$ rows later).</li>
+  <li>The dictionary is the single container of the model. Keys carry the block index (<code>0.W_QKV</code>, <code>1.W_QKV</code>),
+      so the loop over <code>l</code> creates exactly $L$ copies of the per-block tensors; global tensors are created once.</li>
+  <li>Shapes follow the right-multiplication convention $Y=XW$: <code>W_QKV</code> is $d\times 3d$ (columns Q | K | V),
+      <code>W_voc</code> is $d\times V$. No bias is created for <code>W_QKV</code> or <code>W_O</code>.</li>
+  <li><code>requires_grad_()</code> marks every tensor as a leaf of the autograd graph, so <code>.backward()</code> later fills
+      <code>.grad</code> for each of them (used in Questions 5&ndash;7).</li>
+  <li>The count is computed programmatically as <code>sum(t.numel() for t in params.values())</code>, independent of the formula.</li>
+</ul>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<table>
+  <tr><th>Parameter</th><th>Shape</th><th>Count</th><th>Init</th></tr>
+  <tr><td><code>W_E</code></td><td>(65, 64)</td><td class="num">4,160</td><td>$\mathcal N(0,\sigma^2)$</td></tr>
+  <tr><td><code>W_P</code></td><td>(64, 64)</td><td class="num">4,096</td><td>$\mathcal N(0,\sigma^2)$</td></tr>
+  <tr><td><code>{l}.W_QKV</code></td><td>(64, 192)</td><td class="num">12,288</td><td>$\mathcal N(0,\sigma^2)$</td></tr>
+  <tr><td><code>{l}.W_O</code></td><td>(64, 64)</td><td class="num">4,096</td><td>$\mathcal N(0,\sigma^2)$</td></tr>
+  <tr><td><code>{l}.W_1</code>, <code>{l}.b_1</code></td><td>(64, 256), (1, 256)</td><td class="num">16,384 + 256</td><td>$\mathcal N$, zero</td></tr>
+  <tr><td><code>{l}.W_2</code>, <code>{l}.b_2</code></td><td>(256, 64), (1, 64)</td><td class="num">16,384 + 64</td><td>$\mathcal N$, zero</td></tr>
+  <tr><td><code>{l}.ln1_gamma/beta</code>, <code>{l}.ln2_gamma/beta</code></td><td>4 &times; (1, 64)</td><td class="num">256</td><td>one, zero</td></tr>
+  <tr><td>per block ($l=0,1$)</td><td></td><td class="num">49,728</td><td>$=12d^2+9d$</td></tr>
+  <tr><td><code>lnf_gamma</code>, <code>lnf_beta</code></td><td>2 &times; (1, 64)</td><td class="num">128</td><td>one, zero</td></tr>
+  <tr><td><code>W_voc</code></td><td>(64, 65)</td><td class="num">4,160</td><td>$\mathcal N(0,\sigma^2)$</td></tr>
+  <tr><th>Total $P$</th><th></th><th class="num">112,000</th><th>$128V+103680=112000$ &#10003;</th></tr>
+</table>
+<table>
+  <tr><th>Check</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>Programmatic count vs formula</td><td>112,000</td><td>112,000 (assert)</td></tr>
+  <tr><td>Missing / non-finite entries</td><td>none</td><td>none (assert <code>isfinite</code> on all 29 tensors)</td></tr>
+  <tr><td>All 110,720 Gaussian weights pooled: mean, variance</td><td>0, 0.0004</td><td>$6.81\times 10^{-5}$, 0.000399</td></tr>
+  <tr><td>$z=xW$ over $10^5$ draws, fixed $x\in\mathbb R^{64}$: mean, variance</td><td>0, $\sigma^2\lVert x\rVert^2=0.017936$</td><td>$3.74\times 10^{-4}$, 0.017934</td></tr>
+</table>
+<p>The sample statistics agree with the theory up to sampling noise (the standard error of a mean of
+110,720 draws with standard deviation 0.02 is $6\times 10^{-5}$).</p>
+
+<!-- ===================================================================== -->
+<h2>5. Question 5: Token and positional embeddings</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>Integers are not meaningful inputs for a neural network (character 40 is not "twice" character 20).
+The token embedding gives every character its own learned vector of length $d$. Attention by itself
+does not know the order of tokens, so a second learned vector per position is added: the same character at
+position 3 and at position 40 gets different inputs. Both tables must stay in the autograd graph, because they are
+trained.</p>
+
+<h3><span class="step">2. Mathematics.</span></h3>
+<p>For sample $b$, the one-hot matrix $O_b\in\{0,1\}^{T\times V}$ has row $t$ equal to $e_{X_{b,t}}^\top$. Then</p>
+$$E_b=O_bW_E\in\mathbb R^{T\times d},\qquad H_b^{(0)}=E_b+W_P[1{:}T,:]\in\mathbb R^{T\times d},\qquad H^{(0)}\in\mathbb R^{B\times T\times d}.$$
+<p>Since row $t$ of $O_b$ has a single 1 in column $X_{b,t}$, $(O_bW_E)_{t,:}=\sum_v (O_b)_{tv}(W_E)_{v,:}=(W_E)_{X_{b,t},:}$:
+multiplying by a one-hot matrix <i>selects a row</i>. The product and a direct row lookup are the same function.</p>
+
+<p><b>Exercise</b> ($V=4$, $T=3$, $d=2$, tokens $(2,1,4)$). Every entry of $OW_E$:</p>
+$$OW_E=\begin{bmatrix}0\cdot1+1\cdot0+0\cdot(-1)+0\cdot2 &amp; 0\cdot0+1\cdot2+0\cdot1+0\cdot(-1)\\
+1\cdot1+0+0+0 &amp; 1\cdot0+0+0+0\\ 0+0+0+1\cdot2 &amp; 0+0+0+1\cdot(-1)\end{bmatrix}
+=\begin{bmatrix}0&amp;2\\1&amp;0\\2&amp;-1\end{bmatrix},\qquad
+H^{(0)}=OW_E+W_P=\begin{bmatrix}0&amp;2\\1&amp;0\\2&amp;-1\end{bmatrix}+\begin{bmatrix}0&amp;0\\1&amp;1\\-1&amp;1\end{bmatrix}=\begin{bmatrix}0&amp;2\\2&amp;1\\1&amp;0\end{bmatrix}.$$
+<p>Only rows 2, 1, 4 of $W_E$ are used, so only these rows receive a gradient from this window; row 3
+(character 3 does not occur) gets exactly zero.</p>
+
+<p><b>Jacobians and gradient flow.</b> Write $H=OW_E+P$ with $P=W_P[1{:}T,:]$ and let $D=\partial\mathcal L/\partial H$. Then
+$dH=O\,dW_E+dP$ and</p>
+$$d\mathcal L=\operatorname{tr}(D^\top dH)=\operatorname{tr}\big((O^\top D)^\top dW_E\big)+\operatorname{tr}(D^\top dP)
+\;\Rightarrow\;
+\frac{\partial\mathcal L}{\partial W_E}=\sum_{b=1}^B O_b^\top D_b,\qquad \frac{\partial\mathcal L}{\partial W_P[t,:]}=\sum_{b=1}^B D_b[t,:].$$
+<p>Row $v$ of $O_b^\top D_b$ is $\sum_t \mathbf 1[X_{b,t}=v]\,D_b[t,:]$: each row of $W_E$ collects the upstream
+gradients of all positions (in all samples) where that character occurs, so repeated characters accumulate.
+Every sample uses positional row $t$ at position $t$, so the positional gradient is the sum over the batch.
+The derivative is with respect to the table <i>values</i>; the integer index itself is not differentiable.</p>
+<p><b>Why not detach.</b> Autograd records operations on tensors with <code>requires_grad</code>. If the tables were
+replaced by detached copies (or converted to NumPy arrays), the graph from $\mathcal L$ back to $W_E, W_P$ would be
+cut, <code>.grad</code> would stay <code>None</code>, and the formulas above could not be evaluated or checked.</p>
+
+<h3><span class="step">3. Code.</span></h3>
+<pre><code>def embed(X, W_E, W_P):
+    """X: (B, T) indices -&gt; H0: (B, T, d). Row lookup W_E[X] is the same as O_b @ W_E."""
+    return W_E[X] + W_P[:X.shape[1]]  # (B, T, d) + (T, d) broadcasts over B
+
+def embed_onehot(X, W_E, W_P):
+    """Same as embed, written as the explicit one-hot product O_b W_E from the spec."""
+    O = torch.nn.functional.one_hot(X, W_E.shape[0]).to(W_E.dtype)  # (B, T, V)
+    return O @ W_E + W_P[:X.shape[1]]</code></pre>
+
+<h3><span class="step">4. How the code implements the equations.</span></h3>
+<ul>
+  <li><code>W_E[X]</code>: advanced indexing with a $(B,T)$ integer tensor returns a $(B,T,d)$ tensor whose $[b,t]$ entry is
+      row $X_{b,t}$ of $W_E$, i.e. $O_bW_E$ for all $b$ at once, without building $O$. Autograd's backward of indexing is
+      a scatter-add into the selected rows, which is exactly $\sum_b O_b^\top D_b$.</li>
+  <li><code>W_P[:X.shape[1]]</code> is $W_P[1{:}T,:]$, shape $(T,d)$. Adding it to $(B,T,d)$ broadcasts over the batch axis,
+      so all samples get the same positional rows; in backward, broadcasting sums over $b$, giving $\sum_b D_b[t,:]$.</li>
+  <li><code>embed_onehot</code> is the literal formula: <code>one_hot</code> builds $O$ with shape $(B,T,V)$, converted to float64, and
+      <code>@</code> multiplies each $T\times V$ page by the same $V\times d$ table. It is used to verify <code>embed</code>.</li>
+  <li>Neither function calls <code>detach</code>, <code>.numpy()</code> or <code>torch.no_grad</code>, so both tables stay in the graph.</li>
+</ul>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<p><b>Exercise.</b> <code>embed([[1,0,3]], W_E, W_P)</code> (0-based codes of $(2,1,4)$) returns
+<code>[[0,2],[2,1],[1,0]]</code>, equal to the hand result (exact, assert).</p>
+<p><b>Case A1</b> ($O$ selects rows 1, 3, 2 of $W_E$). Reference
+$H=\begin{bmatrix}0.13&amp;-0.05\\0.06&amp;0.07\\0.01&amp;0.10\end{bmatrix}$; computed with the one-hot product in float64:
+$\lVert H_{comp}-H_{ref}\rVert_{\max}=1.73\times 10^{-18}$ (target $&lt;10^{-6}$). For $J=\sum_{ij}H_{ij}$, $D$ is the all-ones
+$3\times 2$ matrix, so</p>
+$$\frac{\partial J}{\partial W_E}=O^\top\mathbf 1_{3\times 2}=\begin{bmatrix}1&amp;1\\1&amp;1\\1&amp;1\\0&amp;0\end{bmatrix},\qquad \frac{\partial J}{\partial W_P}=\mathbf 1_{3\times 2}.$$
+<p>Autograd returns exactly these matrices: rows 1, 2, 3 of $W_E$ (the selected ones) get gradient 1 per entry,
+the unused row 4 gets 0.</p>
+<p><b>Real batch</b> ($B=32$, $T=64$, $d=64$, training split):</p>
+<table>
+  <tr><th>Check</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>$H^{(0)}$ shape</td><td>(32, 64, 64)</td><td>(32, 64, 64)</td></tr>
+  <tr><td>max |lookup &minus; one-hot product|</td><td>0</td><td>0.00</td></tr>
+  <tr><td>$\partial J/\partial W_E$ for $J=\sum H$</td><td>row $v$ = (number of occurrences of $v$ in $X$) $\cdot\mathbf 1$</td><td>equal (assert); finite; 54 of 65 rows nonzero</td></tr>
+  <tr><td>$\partial J/\partial W_P$</td><td>$B=32$ in every entry</td><td>32 everywhere (assert); finite</td></tr>
+</table>
+<p>The 11 zero rows belong to characters that do not occur in these 2,048 sampled positions (rare symbols and capital
+letters); this is the expected sparsity of embedding gradients, not a bug.</p>
+
+<!-- ===================================================================== -->
+<h2>6. Question 6: Layer normalization</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>Each token vector can have any scale and offset. LayerNorm re-centers every token row to mean 0 and rescales it to
+variance 1 across its $d$ features, then lets the model choose its own scale $\gamma$ and shift $\beta$. This keeps
+the inputs of attention in a stable range, independent of how large the embeddings or earlier layers are, and makes
+optimization better behaved. It is applied per token, separately for every batch member.</p>
+
+<h3><span class="step">2. Mathematics.</span></h3>
+<p>For $H\in\mathbb R^{T\times d}$:</p>
+$$\mu=\tfrac1d H\mathbf 1_d\in\mathbb R^{T\times 1},\quad C=H-\mu\mathbf 1_d^\top,\quad v=\tfrac1d(C\odot C)\mathbf 1_d,\quad
+\operatorname{LN}(H)=C\oslash\sqrt{(v+\epsilon\mathbf 1_T)\mathbf 1_d^\top}\odot(\mathbf 1_T\gamma)+\mathbf 1_T\beta .$$
+<p>$v$ is the population variance (division by $d$). $\epsilon=10^{-5}$.</p>
+<p><b>Worked example</b> $h=(1,3)$: $\mu=2$, $c=(-1,1)$, $v=\tfrac12(1+1)=1$. With $\epsilon\to 0$:
+$\hat h=c/\sqrt 1=(-1,1)$. With $\gamma=(2,\tfrac12)$, $\beta=(1,-1)$: $y=(2\cdot(-1)+1,\ \tfrac12\cdot 1-1)=(-1,-\tfrac12)$.
+With $\epsilon=10^{-5}$: $\hat h=(-1,1)/\sqrt{1.00001}=(-0.999995, 0.999995)$ and
+$y=(-0.99999000,\,-0.50000250)$; the difference from the $\epsilon=0$ result is $(+1.0\times 10^{-5},\,-2.5\times 10^{-6})$,
+i.e. a relative change of about $\epsilon/2$.</p>
+<p><b>Constant row.</b> If all $x_j$ are equal then $c=0$ and $v=0$. Without $\epsilon$ this is $0/0$ (NaN); with $\epsilon$
+we get $\hat x=0/\sqrt\epsilon=0$ and $y=\beta$. Placing $\epsilon$ <i>inside</i> the square root guarantees a denominator
+$\ge\sqrt\epsilon&gt;0$ and keeps $s=\sqrt{v+\epsilon}$ smooth in $v$ (its derivative $\tfrac{1}{2\sqrt{v+\epsilon}}$ stays finite at $v=0$,
+whereas $\sqrt v$ has an infinite slope there).</p>
+<p><b>Why across features, not batch or time.</b> Normalizing over the batch would make one sample's output depend
+on the other samples in the batch (and on the batch size). Normalizing over time would mix positions: the
+statistics of position $t$ would contain future tokens $t'&gt;t$, which breaks causality, and the output would
+depend on the sequence length. Per-token normalization uses only that token's own $d$ features.</p>
+
+<p><b>Componentwise derivative.</b> For one row: $\mu=\tfrac1d\sum_jx_j$, $c_j=x_j-\mu$, $v=\tfrac1d\sum_jc_j^2$, $s=\sqrt{v+\epsilon}$,
+$\hat x_j=c_j/s$, $y_j=\gamma_j\hat x_j+\beta_j$, upstream $g_j=\partial\mathcal L/\partial y_j$, and $q_j=g_j\gamma_j=\partial\mathcal L/\partial\hat x_j$.
+Using $\partial c_k/\partial x_j=\delta_{kj}-\tfrac1d$ and $\partial s/\partial x_j=\tfrac{1}{2s}\cdot\tfrac2d\sum_kc_k(\delta_{kj}-\tfrac1d)=\tfrac{c_j}{ds}$
+(because $\sum_kc_k=0$):</p>
+$$\frac{\partial\hat x_k}{\partial x_j}=\frac{\delta_{kj}-\frac1d}{s}-\frac{c_kc_j}{d\,s^3}=\frac1s\Big(\delta_{kj}-\frac1d-\frac{\hat x_k\hat x_j}{d}\Big),$$
+$$\frac{\partial\mathcal L}{\partial x_j}=\sum_kq_k\frac{\partial\hat x_k}{\partial x_j}=\frac1s\Big[q_j-\frac1d\sum_kq_k-\hat x_j\frac1d\sum_kq_k\hat x_k\Big],\qquad
+\frac{\partial\mathcal L}{\partial\gamma_j}=\sum_{\text{tokens}}g_j\hat x_j,\qquad \frac{\partial\mathcal L}{\partial\beta_j}=\sum_{\text{tokens}}g_j .$$
+<p>The middle term comes from the mean subtraction and the last from the variance; dropping either gives a wrong
+gradient even though the forward values are right. $\gamma,\beta$ are shared by all tokens, so their gradients sum
+over tokens (and batch).</p>
+
+<h3><span class="step">3. Code.</span></h3>
+<pre><code>def layer_norm(H, gamma, beta, eps=1e-5):
+    """Normalize every token row over the feature axis (last dim), then scale by gamma, shift by beta."""
+    mu = H.mean(-1, keepdim=True)  # (..., T, 1): one mean per token
+    C = H - mu
+    v = (C * C).mean(-1, keepdim=True)  # population variance (divide by d)
+    return C / torch.sqrt(v + eps) * gamma + beta
+
+def layer_norm_backward(x, gamma, g, eps=1e-5):
+    """Hand-derived dL/dx from the spec, given upstream g = dL/dy; used to check autograd."""
+    c = x - x.mean(-1, keepdim=True)
+    s = torch.sqrt((c * c).mean(-1, keepdim=True) + eps)
+    xh = c / s
+    q = g * gamma
+    return (q - q.mean(-1, keepdim=True) - xh * (q * xh).mean(-1, keepdim=True)) / s
+
+def fd_check(J, p, h):
+    """Relative error between autograd &lt;grad J, E&gt; and centered difference (J(p+hE) - J(p-hE)) / 2h."""
+    E = torch.randn_like(p)
+    p.grad = None
+    J().backward()
+    a = (p.grad * E).sum().item()
+    with torch.no_grad():
+        p += h * E
+        J_plus = J().item()
+        p -= 2 * h * E
+        J_minus = J().item()
+        p += h * E  # restore p
+    b = (J_plus - J_minus) / (2 * h)
+    return abs(a - b) / max(1, abs(a), abs(b))</code></pre>
+
+<h3><span class="step">4. How the code implements the equations.</span></h3>
+<ul>
+  <li><code>mean(-1, keepdim=True)</code> averages over the last axis (features), i.e. $\tfrac1dH\mathbf 1_d$, and keeps a trailing
+      axis of size 1, so <code>mu</code> has shape $(\dots,T,1)$. Subtracting it broadcasts along the features: that is
+      $\mu\mathbf 1_d^\top$. The same code works for $(T,d)$ and $(B,T,d)$ because only the last axis is reduced; every batch
+      member and every token is normalized independently.</li>
+  <li><code>(C * C).mean(-1)</code> is $\tfrac1d(C\odot C)\mathbf 1_d$, the population variance (not <code>torch.var</code>, whose default divides by $d-1$).</li>
+  <li><code>C / torch.sqrt(v + eps)</code>: elementwise division $\oslash$, with $(T,1)$ broadcast across features; <code>* gamma + beta</code>
+      broadcasts the $(1,d)$ rows over all tokens, i.e. $\odot(\mathbf 1_T\gamma)+\mathbf 1_T\beta$.</li>
+  <li><code>layer_norm_backward</code> is the boxed formula written with row means: <code>q.mean(-1)</code> is $\tfrac1d\sum_kq_k$ and
+      <code>(q * xh).mean(-1)</code> is $\tfrac1d\sum_kq_k\hat x_k$. It is only used to check autograd.</li>
+  <li><code>fd_check</code> implements the assignment's derivative test: random direction $E$, autograd value
+      $a=\langle\nabla_pJ,E\rangle_F$, centered difference $b=(J(p+hE)-J(p-hE))/2h$, and returns $|a-b|/\max(1,|a|,|b|)$. The
+      in-place updates run under <code>no_grad</code> so they are not recorded, and $p$ is restored at the end.</li>
+</ul>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<table>
+  <tr><th>Check</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>$h=(1,3)$, $\epsilon=0$, $\gamma=1,\beta=0$</td><td>$(-1,1)$</td><td>$(-1.0, 1.0)$ exact</td></tr>
+  <tr><td>with $\gamma=(2,\frac12)$, $\beta=(1,-1)$</td><td>$(-1,-\frac12)$</td><td>$(-1.0,-0.5)$ exact</td></tr>
+  <tr><td>with $\epsilon=10^{-5}$</td><td>$\approx(-0.99999,-0.500002)$</td><td>$(-0.9999900001, -0.5000025000)$, diff $(1.0\times10^{-5}, -2.5\times10^{-6})$</td></tr>
+  <tr><td>random $(32,64,64)$ rows: max |mean|</td><td>0</td><td>$1.1\times 10^{-16}$</td></tr>
+  <tr><td>random rows: max |variance &minus; 1|</td><td>$\approx\epsilon/v\approx 10^{-5}$</td><td>$2.0\times 10^{-5}$</td></tr>
+  <tr><td>constant row $(5,5,5,5)$</td><td>$\epsilon&gt;0$: $\beta=0$; $\epsilon=0$: NaN</td><td>$(0,0,0,0)$; NaN</td></tr>
+  <tr><td>real $H^{(0)}$ (variance $7.7\times10^{-4}$ at init) after LN</td><td>$v/(v+\epsilon)\approx 0.987$</td><td>0.9867</td></tr>
+  <tr><td>hand backward vs autograd, max abs error ($x,\gamma,\beta$)</td><td>$\approx 0$</td><td>$8.9\times10^{-16}$, 0, 0</td></tr>
+</table>
+<p>The variance is slightly below 1 because the divisor is $v+\epsilon$, not $v$; the effect is visible on the real
+batch, where the freshly initialized embeddings have tiny variance ($\approx 2\sigma^2=8\times 10^{-4}$), so $\epsilon$ is
+not negligible relative to $v$.</p>
+<p>Finite-difference check for $J=\sum g\odot\operatorname{LN}(x)$ with random $x\in\mathbb R^{5\times 8}$, $\gamma,\beta,g$
+(float64), relative error $|a-b|/\max(1,|a|,|b|)$:</p>
+<table>
+  <tr><th>$h$</th><th>$x$</th><th>$\gamma$</th><th>$\beta$</th></tr>
+  <tr><td>$10^{-3}$</td><td class="num">1.5e-06</td><td class="num">1.2e-13</td><td class="num">4.5e-13</td></tr>
+  <tr><td>$10^{-4}$</td><td class="num">1.1e-08</td><td class="num">6.1e-13</td><td class="num">3.2e-12</td></tr>
+  <tr><td>$10^{-5}$</td><td class="num">1.2e-10</td><td class="num">7.1e-11</td><td class="num">4.9e-11</td></tr>
+</table>
+<p>For $x$ the error falls by about $100\times$ per $10\times$ smaller $h$: the $O(h^2)$ truncation error of a centered
+difference, as expected for a nonlinear function. $J$ is linear in $\gamma$ and $\beta$, so there is no truncation
+error and only rounding error remains (it grows slightly as $h$ shrinks, $\sim\varepsilon_{mach}/h$).</p>
+
+<!-- ===================================================================== -->
+<h2>7. Question 7: Single-head causal self-attention</h2>
+
+<h3><span class="step">1. Purpose.</span></h3>
+<p>Attention lets every position build its new representation as a weighted average of the representations of
+other positions, with weights computed from the content (query&ndash;key similarity). For next-character
+prediction, position $i$ may only use positions $j\le i$; otherwise it could read the character it is supposed
+to predict. The causal mask enforces this.</p>
+
+<h3><span class="step">2. Mathematics.</span></h3>
+<p>For layer $\ell$, $U_b=\operatorname{LN}_1(H_b^{(\ell-1)})$, and one product computes all projections:</p>
+$$\underbrace{U_b}_{T\times d}\underbrace{\begin{bmatrix}W_Q&amp;W_K&amp;W_V\end{bmatrix}}_{d\times 3d}=\underbrace{\begin{bmatrix}Q_b&amp;K_b&amp;V_b\end{bmatrix}}_{T\times 3d},\qquad
+(Q_bK_b^\top)_{ij}=\sum_{k=1}^d(Q_b)_{ik}(K_b)_{jk},$$
+$$S_b=\frac{Q_bK_b^\top}{\sqrt d}+M,\quad M_{ij}=\begin{cases}0&amp;j\le i\\-10^9&amp;j&gt;i\end{cases},\quad
+m_i=\max_jS_{ij},\quad A_{ij}=\frac{\exp(S_{ij}-m_i)}{\sum_k\exp(S_{ik}-m_i)},\quad Z_b=A_bV_b,\quad F_b=Z_bW_O .$$
+<p>Row $i$ of $Z$ is $\sum_ja_{ij}v_j$, a convex combination of value rows ($a_{ij}\ge 0$, $\sum_ja_{ij}=1$). Dividing
+by $\sqrt d$ keeps the score variance near 1 (a dot product of $d$ unit-variance terms has variance $d$), so the
+softmax does not saturate. Subtracting $m_i$ does not change $A$ (it cancels between numerator and denominator)
+but makes the largest exponent $e^0=1$, so nothing overflows. With the finite mask, $\exp(-10^9+\dots)$ underflows to
+exactly $0$ in floating point, so it behaves like the ideal $-\infty$.</p>
+
+<p><b>Causality proof.</b> Row $i$ of $F$ is $F_{i,:}=\sum_jA_{ij}(V)_{j,:}W_O$. For $j&gt;i$, $S_{ij}$ contains $-10^9$ (ideally
+$-\infty$), so $A_{ij}=0$ and $V_{j,:}$ has no effect. The remaining weights $A_{ij}$, $j\le i$, depend only on $S_{ik}$
+with $k\le i$ (masked entries contribute $0$ to the denominator), i.e. on $Q_{i,:}$ and $K_{k,:}$, $k\le i$. Since
+$Q,K,V$ are computed row by row ($Q_{k,:}=U_{k,:}W_Q$, and LayerNorm and embeddings are also per token), $F_{i,:}$ is a
+function of $U_{1,:},\dots,U_{i,:}$ only. Hence $\partial F_{i,:}/\partial V_{j,:}=0$ and $\partial F_{i,:}/\partial U_{j,:}=0$ for all $j&gt;i$.</p>
+
+<p><b>Complexity.</b> $S$ has $T^2$ entries per sequence. Each score is a length-$d$ dot product, so $QK^\top$ costs
+$T^2d$ multiply-adds, and $AV$ another $T^2d$: the leading cost is $O(T^2d)$ per sequence ($O(BT^2d)$ per batch),
+while the projections cost $O(Td^2)$. Storing $A$ needs $O(T^2)$ memory per sequence. For $T=d=64$ both terms are equal;
+for long contexts the quadratic term dominates.</p>
+
+<p><b>Wrong softmax axis.</b> The softmax must normalize over keys (columns $j$, for fixed query $i$), so each query
+distributes one unit of attention over the positions it may see. Normalizing over the query axis instead
+would make each <i>column</i> sum to one: the output of position $i$ would no longer be a weighted average (its
+weights would not sum to 1), and the normalizer of column $j$ would contain scores of later queries $i'&gt;i$, so
+position $i$'s output would depend on future tokens. It is a different, non-causal model.</p>
+
+<p><b>Explicit example</b> ($Q=K=\begin{bmatrix}0&amp;2\\2&amp;1\\1&amp;0\end{bmatrix}$, $V_m=\begin{bmatrix}0&amp;2\\2&amp;3\\1&amp;1\end{bmatrix}$, $d=2$):</p>
+$$QK^\top=\begin{bmatrix}4&amp;2&amp;0\\2&amp;5&amp;2\\0&amp;2&amp;1\end{bmatrix},\qquad
+S=\begin{bmatrix}2.8284&amp;-\infty&amp;-\infty\\1.4142&amp;3.5355&amp;-\infty\\0&amp;1.4142&amp;0.7071\end{bmatrix},$$
+$$A=\begin{bmatrix}1&amp;0&amp;0\\ \frac{e^{2/\sqrt2}}{e^{2/\sqrt2}+e^{5/\sqrt2}}&amp;\frac{e^{5/\sqrt2}}{e^{2/\sqrt2}+e^{5/\sqrt2}}&amp;0\\ \frac1D&amp;\frac{e^{2/\sqrt2}}{D}&amp;\frac{e^{1/\sqrt2}}{D}\end{bmatrix}
+=\begin{bmatrix}1&amp;0&amp;0\\0.107042&amp;0.892958&amp;0\\0.140029&amp;0.575975&amp;0.283995\end{bmatrix},\quad D=1+e^{2/\sqrt2}+e^{1/\sqrt2}=7.141 .$$
+<p>Row 2 simplifies to $1/(1+e^{3/\sqrt2})=1/(1+8.3422)=0.107042$. Then $AV_m$ row by row:</p>
+$$\begin{aligned}
+z_1&amp;=1\cdot(0,2)=(0,\,2),\\
+z_2&amp;=0.107042(0,2)+0.892958(2,3)=(1.785916,\ 0.214084+2.678874)=(1.785916,\,2.892958),\\
+z_3&amp;=0.140029(0,2)+0.575975(2,3)+0.283995(1,1)=(1.435946,\,2.291980).
+\end{aligned}$$
+<p>The first row is $(0,2)=V_{m,1}$, because query 1 can only attend to itself. All row sums are 1.</p>
+
+<p><b>Numerical verification example</b> ($Q=K=\begin{bmatrix}1&amp;0\\0&amp;1\\1&amp;1\end{bmatrix}$, $V_m=\begin{bmatrix}1&amp;2\\3&amp;0\\0&amp;4\end{bmatrix}$):
+$QK^\top=\begin{bmatrix}1&amp;0&amp;1\\0&amp;1&amp;1\\1&amp;1&amp;2\end{bmatrix}$, $S=\frac1{\sqrt2}\begin{bmatrix}1&amp;-\infty&amp;-\infty\\0&amp;1&amp;-\infty\\1&amp;1&amp;2\end{bmatrix}$. Let $p=e^{1/\sqrt2}=2.028115$.
+All nine entries of $A$:</p>
+$$A=\begin{bmatrix}1&amp;0&amp;0\\ \frac{1}{1+p}&amp;\frac{p}{1+p}&amp;0\\ \frac{p}{2p+p^2}&amp;\frac{p}{2p+p^2}&amp;\frac{p^2}{2p+p^2}\end{bmatrix}
+=\begin{bmatrix}1&amp;0&amp;0\\0.330238&amp;0.669762&amp;0\\0.248255&amp;0.248255&amp;0.503490\end{bmatrix},$$
+<p>(row 3 uses $e^{2/\sqrt2}=p^2$ and simplifies to $\frac{1}{2+p},\frac1{2+p},\frac{p}{2+p}$). The six entries of $AV_m$:</p>
+$$AV_m=\begin{bmatrix}1&amp;2\\0.330238+3(0.669762)&amp;2(0.330238)\\0.248255+3(0.248255)&amp;2(0.248255)+4(0.503490)\end{bmatrix}
+=\begin{bmatrix}1&amp;2\\2.339524&amp;0.660476\\0.993020&amp;2.510470\end{bmatrix}.$$
+<p>$A_{12}=A_{13}=A_{23}=0$ and $A\mathbf 1_3=\mathbf 1_3$.</p>
+
+<p><b>Matrix differential (one example).</b> With $G_F=\partial\mathcal L/\partial F$ and $F=ZW_O$: $d\mathcal L=\operatorname{tr}(G_F^\top(dZ\,W_O+Z\,dW_O))$, so</p>
+$$G_{W_O}=Z^\top G_F,\qquad G_Z=G_FW_O^\top .$$
+<p>From $Z=AV_m$: $G_A=G_ZV_m^\top$ and $G_{V_m}=A^\top G_Z$. The softmax acts on each row $a_i$ of $A$ with Jacobian
+$J_i=\operatorname{diag}(a_i)-a_i^\top a_i$, hence</p>
+$$(G_S)_{ij}=A_{ij}\Big((G_A)_{ij}-\sum_kA_{ik}(G_A)_{ik}\Big).$$
+<p>Masked entries have $A_{ij}=0$, so $(G_S)_{ij}=0$ there (the mask is a constant and receives no gradient). From
+$S=QK^\top/\sqrt d+M$: $dS=(dQ\,K^\top+Q\,dK^\top)/\sqrt d$, giving</p>
+$$G_Q=\frac{G_SK}{\sqrt d},\qquad G_K=\frac{G_S^\top Q}{\sqrt d},\qquad G_{W_Q}=U^\top G_Q,\ G_{W_K}=U^\top G_K,\ G_{W_V}=U^\top G_{V_m},$$
+$$G_U=G_QW_Q^\top+G_KW_K^\top+G_{V_m}W_V^\top,\qquad G_{W_{QKV}}=U^\top\begin{bmatrix}G_Q&amp;G_K&amp;G_{V_m}\end{bmatrix}\ \text{(same Q|K|V order as the forward)}.$$
+<p>$U$ receives three contributions because it feeds all three projections.</p>
+
+<h3><span class="step">3. Code.</span></h3>
+<pre><code>def causal_mask(T, dtype=torch.float64):
+    """M[i, j] = 0 for j &lt;= i, -1e9 for future keys j &gt; i."""
+    return torch.triu(torch.full((T, T), -1e9, dtype=dtype), diagonal=1)
+
+def attention_from_qkv(Q, K, Vm):
+    """(..., T, d) inputs -&gt; Z = A Vm and A; softmax over keys (last axis), row max subtracted."""
+    T, d = Q.shape[-2:]
+    S = Q @ K.transpose(-2, -1) / d ** 0.5 + causal_mask(T, Q.dtype)  # (..., T, T)
+    E = torch.exp(S - S.max(-1, keepdim=True).values)
+    A = E / E.sum(-1, keepdim=True)
+    return A @ Vm, A
+
+def causal_attention(U, W_QKV, W_O):
+    """U: (B, T, d) normalized input -&gt; F: (B, T, d) and attention weights A: (B, T, T)."""
+    B, T, d = U.shape
+    QKV = (U.reshape(B * T, d) @ W_QKV).reshape(B, T, 3 * d)  # one projection for all tokens
+    Q, K, Vm = QKV.split(d, dim=-1)  # each (B, T, d); matmul batches over B, never mixes pages
+    Z, A = attention_from_qkv(Q, K, Vm)
+    return Z @ W_O, A
+
+def attention_backward(U, W_QKV, W_O, G_F):
+    """Hand-derived gradients for one example U: (T, d), given G_F = dL/dF; used to check autograd."""
+    d = U.shape[1]
+    Q, K, Vm = (U @ W_QKV).split(d, dim=-1)
+    Z, A = attention_from_qkv(Q, K, Vm)
+    G_Z = G_F @ W_O.T
+    G_A = G_Z @ Vm.T
+    G_S = A * (G_A - (A * G_A).sum(-1, keepdim=True))  # row-wise softmax Jacobian
+    G_Q, G_K, G_V = G_S @ K / d ** 0.5, G_S.T @ Q / d ** 0.5, A.T @ G_Z
+    W_Q, W_K, W_V = W_QKV.split(d, dim=1)
+    return {"W_QKV": U.T @ torch.cat([G_Q, G_K, G_V], 1),  # same Q|K|V order as the forward
+            "W_O": Z.T @ G_F,
+            "U": G_Q @ W_Q.T + G_K @ W_K.T + G_V @ W_V.T}</code></pre>
+
+<h3><span class="step">4. How the code implements the equations (with the dimension trace).</span></h3>
+<ul>
+  <li><code>causal_mask</code>: <code>torch.full</code> makes a $T\times T$ matrix of $-10^9$; <code>triu(..., diagonal=1)</code> keeps only the
+      entries strictly above the diagonal ($j&gt;i$) and zeros the rest, which is exactly $M$.</li>
+  <li><code>U.reshape(B*T, d) @ W_QKV</code>: all $BT$ token rows are projected by one matrix product
+      $(BT)\times d\to(BT)\times 3d$. This is legal because the projection acts on each token independently. The reshape
+      only reinterprets the contiguous memory (rows of sample 0 first, then sample 1, ...), no data moves.</li>
+  <li><code>.reshape(B, T, 3*d)</code> undoes the flattening: $(BT)\times 3d\to B\times T\times 3d$; row $b\cdot T+t$ goes back to $[b,t]$.</li>
+  <li><code>split(d, dim=-1)</code> cuts the last axis into three blocks of width $d$: columns $0{:}d$ = $Q$, $d{:}2d$ = $K$,
+      $2d{:}3d$ = $V_m$, each $B\times T\times d$. This is the column order of $[W_Q\ W_K\ W_V]$.</li>
+  <li><code>K.transpose(-2, -1)</code> swaps the last two axes: $(B,T,d)\to(B,d,T)$, i.e. $K_b^\top$ for every page $b$.
+      <code>Q @ K^T</code> is a batched matmul: PyTorch treats all leading axes as batch axes and multiplies the last two,
+      $(T\times d)(d\times T)$, separately for each $b$, giving $B\times T\times T$. So page $b$ of $S$ uses only $Q_b,K_b$:
+      batch members never interact.</li>
+  <li><code>/ d ** 0.5 + causal_mask(T)</code>: scaling, then the $(T,T)$ mask broadcasts over the $B$ pages.</li>
+  <li><code>S.max(-1, keepdim=True).values</code> is $m_i$ per row (shape $(B,T,1)$); <code>exp(S - m)</code> and division by
+      <code>E.sum(-1, keepdim=True)</code> is the stable softmax over the last axis = keys $j$ (rows of $A$ sum to 1).</li>
+  <li><code>A @ Vm</code>: batched $(T\times T)(T\times d)$, giving $Z$ with shape $B\times T\times d$; <code>Z @ W_O</code> broadcasts the single
+      $d\times d$ matrix over $B$ pages: $F$ is $B\times T\times d$.</li>
+  <li><code>attention_backward</code> transcribes the differential line by line for one example. <code>(A * G_A).sum(-1)</code> is
+      $\sum_kA_{ik}(G_A)_{ik}$, so the <code>G_S</code> line is the row-wise softmax Jacobian; <code>torch.cat([G_Q, G_K, G_V], 1)</code>
+      keeps the Q | K | V column order of the forward.</li>
+</ul>
+<p><b>Required dimension trace</b> (real batch, $B=32$, $T=d=64$):</p>
+<table>
+  <tr><th>Step</th><th>Assignment shape</th><th>Our tensor</th><th>Operation</th></tr>
+  <tr><td>flatten tokens</td><td>$(BT)\times d$</td><td>(2048, 64)</td><td><code>U.reshape(B*T, d)</code></td></tr>
+  <tr><td>projection</td><td>$(BT)\times 3d$</td><td>(2048, 192)</td><td><code>@ W_QKV</code></td></tr>
+  <tr><td>unflatten</td><td>$B\times T\times 3d$</td><td>(32, 64, 192)</td><td><code>.reshape(B, T, 3*d)</code></td></tr>
+  <tr><td>pages of $Q,K,V$</td><td>$T\times d\times B$</td><td>(32, 64, 64) each</td><td><code>split(d, dim=-1)</code>; batch axis first</td></tr>
+  <tr><td>scores, weights</td><td>$T\times T\times B$</td><td>(32, 64, 64)</td><td><code>Q @ K.transpose(-2,-1)</code>, softmax</td></tr>
+  <tr><td>output</td><td>$B\times T\times d$</td><td>(32, 64, 64)</td><td><code>A @ Vm @ W_O</code></td></tr>
+</table>
+<p>The assignment's $T\times d\times B$ layout is the MATLAB <code>pagemtimes</code> convention (pages last). PyTorch's batched
+<code>matmul</code> expects the batch axis <i>first</i> and multiplies the last two axes, so we keep $B\times T\times d$ instead of
+permuting; the pages are the same matrices, only stored in a different axis order. No transpose other than
+$K^\top$ is needed. The vectorized-versus-per-sample comparison below confirms that pages do not interact.</p>
+
+<h3><span class="step">5. Numerical verification.</span></h3>
+<table>
+  <tr><th>Test</th><th>Quantity</th><th>Target</th><th>Observed</th></tr>
+  <tr><td>Explicit example</td><td>$QK^\top$, $A$, $AV_m$ vs hand values above; row sums</td><td>match; 1</td><td>match (4 decimals printed); [1, 1, 1]</td></tr>
+  <tr><td>Verification example</td><td>$A_{12},A_{13},A_{23}$; $A\mathbf 1_3$</td><td>0; $\mathbf 1_3$</td><td>exactly 0; $\mathbf 1_3$ (allclose)</td></tr>
+  <tr><td>Hand backward vs autograd ($T=5,d=4$, random)</td><td>max abs error $G_{W_{QKV}}, G_{W_O}, G_U$</td><td>$\approx 0$</td><td>4.9e-15, 4.4e-16, 1.3e-14</td></tr>
+  <tr><td>Case A2 ($B=2,T=5,d=4$, seed 451, std 0.02)</td><td>shapes $Q,K,V_m$; $A$; $F$</td><td>(5,4); (5,5); (5,4) per sample</td><td>$F$ (2,5,4), $A$ (2,5,5)</td></tr>
+  <tr><td></td><td>$\max_i|\sum_jA_{ij}-1|$</td><td>$&lt;10^{-5}$</td><td>0.0</td></tr>
+  <tr><td></td><td>$\max_{j&gt;i}|A_{ij}|$</td><td>$&lt;10^{-7}$</td><td>0.0</td></tr>
+  <tr><td></td><td>perturb last token: change of rows 1&ndash;4 / row 5</td><td>$&lt;10^{-5}$ / nonzero</td><td>0.0 / 5.9e-04</td></tr>
+  <tr><td></td><td>vectorized vs per-sample loop, max abs diff</td><td>$\approx 0$</td><td>4.3e-19</td></tr>
+</table>
+<p><b>Case A2 interpretation.</b> $H$, $W_{QKV}$ (= $[W_Q\ W_K\ W_V]$, three independent $4\times 4$ Gaussian blocks) and $W_O$ are
+drawn with std 0.02 after <code>torch.manual_seed(451)</code>; $U=\operatorname{LN}(H)$ is then attended. Adding a random vector to the
+last token $H_{b,5,:}$ changes $U_{b,5,:}$ and therefore $Q_5,K_5,V_5$. By the causality proof, rows 1&ndash;4 depend only on
+$U_{1..4}$, and indeed they changed by exactly 0.0, while row 5 changed. The per-sample loop computes each $F_b$
+with plain $T\times d$ matrices; the agreement to $4\times 10^{-19}$ shows the batched implementation never mixes pages.</p>
+
+<p><b>Case A3: randomized shape and gradient stress tests</b> (seed 451, float64, all weights $\mathcal N(0,1)$, token
+indices uniform in $\{0,\dots,V-1\}$). Objective $J=\sum G\odot F$ with a fixed random $G$; full chain
+embedding &rarr; LayerNorm &rarr; attention. Checked for each case: lookup equals one-hot product, $F$ shape and
+finiteness, row sums, future weights, finite gradients for all four tensors, and centered finite differences
+with $\delta=10^{-5}$ (relative error $|a-b|/\max(1,|a|,|b|)$):</p>
+<table>
+  <tr><th>$(B,T,d,V)$</th><th>note</th><th>$W_E$</th><th>$W_P$</th><th>$W_{QKV}$</th><th>$W_O$</th></tr>
+  <tr><td>(1, 3, 2, 4)</td><td>batch size one</td><td class="num">1.3e-10</td><td class="num">7.3e-09</td><td class="num">1.6e-09</td><td class="num">1.0e-12</td></tr>
+  <tr><td>(2, 5, 4, 7)</td><td></td><td class="num">1.9e-10</td><td class="num">1.0e-10</td><td class="num">1.5e-10</td><td class="num">2.7e-12</td></tr>
+  <tr><td>(4, 8, 8, 12)</td><td></td><td class="num">1.9e-09</td><td class="num">5.5e-10</td><td class="num">5.4e-09</td><td class="num">3.3e-13</td></tr>
+  <tr><td>(1, 1, 4, 5)</td><td>one-token context $T=1$</td><td class="num">5.2e-11</td><td class="num">3.3e-10</td><td class="num">9.6e-13</td><td class="num">1.5e-12</td></tr>
+  <tr><td>(2, 6, 4, 3)</td><td>repeated character, tiny vocabulary</td><td class="num">6.2e-10</td><td class="num">2.0e-09</td><td class="num">3.6e-10</td><td class="num">1.8e-11</td></tr>
+</table>
+<p>The last two rows are the minimum acceptance tests (one-token context; repeated-character input with a very
+small vocabulary). With $T=1$ the mask is empty and $A=[1]$, so $F=V_mW_O$. With a repeated character all
+$Q,K$ rows differ only through the positional embeddings. All outputs and gradients are finite and every relative
+error is below $10^{-8}$, so autograd's gradients match the finite-difference directional derivatives at the
+tested points. $W_O$ enters $F$ linearly, hence its very small errors.</p>
+
+<!-- ===================================================================== -->
+<h2>8. Question 8: Integrated checks, Benchmark A and corpus Case A4</h2>
+
+<h3>Required benchmark A: deterministic embeddings and causal attention</h3>
+<p>$B=1$, $T=3$, $d=2$, $V=3$, $\epsilon=10^{-5}$, $X=[1,2,3]$ (0-based $[0,1,2]$), $O=I_3$, $W_P=0$,
+$W_E=\begin{bmatrix}1&amp;-1\\2&amp;0\\0&amp;2\end{bmatrix}$, $\gamma=[1,1]$, $\beta=[0,0]$, $W_Q=W_K=0$, $W_V=W_O=I_2$.</p>
+<ul>
+  <li>One-hot product: $H=I_3W_E+0=W_E$. Row means $(0,1,1)$, population variances $(1,1,1)$
+      (e.g. row 2: $c=(1,-1)$, $v=1$).</li>
+  <li>$U=\operatorname{LN}(H)$: each row is $c/\sqrt{1+\epsilon}$, so $U=\begin{bmatrix}a&amp;-a\\a&amp;-a\\-a&amp;a\end{bmatrix}$ with
+      $a=(1+10^{-5})^{-1/2}=0.999995$.</li>
+  <li>$Q=K=0$ so $QK^\top/\sqrt d=0$ and the masked score matrix is $S=M=\begin{bmatrix}0&amp;-10^9&amp;-10^9\\0&amp;0&amp;-10^9\\0&amp;0&amp;0\end{bmatrix}$.
+      Softmax of equal visible scores is uniform over the visible keys:
+      $A=\begin{bmatrix}1&amp;0&amp;0\\\frac12&amp;\frac12&amp;0\\\frac13&amp;\frac13&amp;\frac13\end{bmatrix}$.</li>
+  <li>$V_m=UW_V=U$, $F=AV_mW_O=AU$: row 1 $=u_1=(a,-a)$; row 2 $=\tfrac12(u_1+u_2)=(a,-a)$; row 3 $=\tfrac13(u_1+u_2+u_3)=\tfrac13(a,-a)$.</li>
+</ul>
+<table>
+  <tr><th>Quantity</th><th>Target</th><th>Observed</th></tr>
+  <tr><td>max abs error of $H, U, A, F$ against the displayed matrices</td><td>$&lt;10^{-5}$</td><td>1.1e-16</td></tr>
+  <tr><td>row-sum error $\max_i|\sum_jA_{ij}-1|$</td><td>$\approx 0$</td><td>0.0</td></tr>
+  <tr><td>largest forbidden future weight</td><td>$&lt;10^{-7}$</td><td>0.0</td></tr>
+</table>
+<p><b>Why rows 1 and 2 of $F$ coincide and row 3 differs.</b> With zero queries and keys every visible position gets the
+same weight, so output $i$ is the plain average of $u_1,\dots,u_i$. Tokens 1 and 2 have the same normalized vector
+$(a,-a)$ (after centering and scaling, $(1,-1)$ and $(2,0)$ both become $(1,-1)$), so their average is again $(a,-a)$.
+Token 3 normalizes to the opposite vector $(-a,a)$, and averaging $(a,-a),(a,-a),(-a,a)$ gives $\tfrac13(a,-a)$. Zero
+$W_Q,W_K$ are used only to make this benchmark exact; ordinary initialization is random (Question 4).</p>
+
+<h3>Numbered checks of Question 8</h3>
+<table>
+  <tr><th>#</th><th>Check</th><th>Where</th><th>Result</th></tr>
+  <tr><td>1</td><td>Every trainable shape printed, $P=128V+103680$</td><td>Q4</td><td>29 shapes; $P=112000$ &#10003;</td></tr>
+  <tr><td>2</td><td>$O_bW_E+W_P$ for a short synthetic sequence, dimensions</td><td>Q5 exercise, Case A1, Benchmark A</td><td>$3\times 2$ exact &#10003;</td></tr>
+  <tr><td>3</td><td>Explicit $QK^\top$, masked $S$, $A$, $AV$</td><td>Q7 examples, Benchmark A</td><td>printed, match hand values &#10003;</td></tr>
+  <tr><td>4</td><td>Future weights $\approx 0$, rows sum to 1</td><td>Q7, A2, A3, Benchmark A</td><td>future weights 0.0; row-sum error $\le 10^{-12}$ &#10003;</td></tr>
+  <tr><td>5</td><td>Nonzero, finite gradients for $W_E$, $W_P$</td><td>Q5 real batch, A3</td><td>finite; $W_E$ 54/65 rows nonzero, $W_P$ all 32 &#10003;</td></tr>
+  <tr><td>6</td><td>Attention output $B\times T\times d$, finite</td><td>real batch (block 0)</td><td>(32, 64, 64), finite &#10003;</td></tr>
+  <tr><td>7</td><td>Forward computations, parameter count, run instructions</td><td>this report, README</td><td>&#10003;</td></tr>
+</table>
+
+<h3>Case A4: Tiny Shakespeare corpus integration</h3>
+<pre><code>sha = hashlib.sha256((HERE / "tiny_shakespeare.txt").read_bytes()).hexdigest()
+X, Y, r = get_batch(train, B, T)
+x_txt, y_txt = decode(X[0].tolist(), idx_to_char), decode(Y[0].tolist(), idx_to_char)
+s = int(r[0])
+assert x_txt == text[s:s + T] and y_txt == text[s + 1:s + T + 1] and x_txt[1:] == y_txt[:-1]
+
+def block0(X):
+    U = layer_norm(embed(X, params["W_E"], params["W_P"]), params["0.ln1_gamma"], params["0.ln1_beta"])
+    return causal_attention(U, params["0.W_QKV"], params["0.W_O"])[0]
+
+X2 = X.clone()
+X2[:, -1] = (X2[:, -1] + 1) % V  # change only the last input character of every window
+with torch.no_grad():
+    F1, F2 = block0(X), block0(X2)</code></pre>
+<ul>
+  <li>The checksum is computed on the raw bytes, so it identifies the exact file used: filename
+      <code>tiny_shakespeare.txt</code>, $N=1{,}115{,}394$ characters, $V=65$, SHA-256
+      <code>86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed</code>. The text is read with no normalization.</li>
+  <li>Decoding window 0 of a training batch and comparing with the raw text proves the shift: the input is
+      <code>text[s:s+T]</code>, the target is <code>text[s+1:s+T+1]</code>, and <code>x_txt[1:] == y_txt[:-1]</code>.</li>
+  <li><code>block0</code> is the full Assignment 1 forward path on real text with the initialized parameters:
+      embedding &rarr; first LayerNorm of block 0 &rarr; causal attention. <code>(x + 1) % V</code> replaces the last character of
+      every window by a different valid character; <code>no_grad</code> because only values are compared.</li>
+</ul>
+<pre><code>decoded X[0] = 'y and undoubted champions;\nTwo Cliffords, as the father and the '
+decoded Y[0] = ' and undoubted champions;\nTwo Cliffords, as the father and the s'</code></pre>
+<table>
+  <tr><th>Check</th><th>Expected</th><th>Observed</th></tr>
+  <tr><td>Every target is the next source character</td><td>all positions, train and validation</td><td>true (assert, Q1)</td></tr>
+  <tr><td>Decoded pair is a one-character shift of the source</td><td>true</td><td>true (assert)</td></tr>
+  <tr><td>$H^{(0)}$, $U$, $F$ shapes on a real batch</td><td>$(32,64,64)$</td><td>$(32,64,64)$</td></tr>
+  <tr><td>Change last character: max change at positions $0..62$</td><td>0</td><td>0.0</td></tr>
+  <tr><td>Change last character: max change at position 63</td><td>$&gt;0$</td><td>1.8e-03</td></tr>
+</table>
+<p>The corpus is long enough for every requested window (Question 3), so no limitation had to be reported.</p>
+
+<!-- ===================================================================== -->
+<h2>9. Summary of numerical verification errors</h2>
+<table>
+  <tr><th>Test</th><th>Diagnostic</th><th>Target</th><th>Observed</th></tr>
+  <tr><td>Q1 split</td><td>$N_{tr}+N_{va}-N$; shift violations</td><td>0; 0</td><td>0; 0</td></tr>
+  <tr><td>Q1 leakage</td><td>val characters seen in training: contiguous split / split after sampling</td><td>0 / (illustration)</td><td>0.00% / 99.97%</td></tr>
+  <tr><td>Q3 ABACA</td><td>$X,Y$ vs hand result</td><td>exact</td><td>exact</td></tr>
+  <tr><td>Q4 count</td><td>$P-(128V+103680)$</td><td>0</td><td>0</td></tr>
+  <tr><td>Q4 init</td><td>pooled weight variance; $\operatorname{Var}(z)$ vs $\sigma^2\lVert x\rVert^2$</td><td>0.0004; 0.017936</td><td>0.000399; 0.017934</td></tr>
+  <tr><td>Q5 exercise</td><td>max abs error of $H^{(0)}$</td><td>0</td><td>0</td></tr>
+  <tr><td>Case A1</td><td>$\lVert H-H_{ref}\rVert_{\max}$</td><td>$&lt;10^{-6}$</td><td>1.7e-18</td></tr>
+  <tr><td>Q5 real batch</td><td>max |lookup &minus; one-hot|</td><td>0</td><td>0</td></tr>
+  <tr><td>Q6 LN</td><td>max |row mean|; max |var &minus; 1|</td><td>$\approx0$; $\approx10^{-5}$</td><td>1.1e-16; 2.0e-05</td></tr>
+  <tr><td>Q6 backward</td><td>hand formula vs autograd</td><td>$\approx 0$</td><td>8.9e-16</td></tr>
+  <tr><td>Q6 finite differences</td><td>max relative error, $h=10^{-5}$</td><td>small</td><td>1.2e-10</td></tr>
+  <tr><td>Q7 backward</td><td>hand formulas vs autograd</td><td>$\approx 0$</td><td>1.3e-14</td></tr>
+  <tr><td>Benchmark A</td><td>max error; row-sum error; future weight</td><td>$&lt;10^{-5}$; $\approx0$; $&lt;10^{-7}$</td><td>1.1e-16; 0; 0</td></tr>
+  <tr><td>Case A2</td><td>row-sum; future weight; causal change; vectorized vs loop</td><td>$&lt;10^{-5}$; $&lt;10^{-7}$; $&lt;10^{-5}$; $\approx 0$</td><td>0; 0; 0; 4.3e-19</td></tr>
+  <tr><td>Case A3</td><td>max FD relative error over all cases, $\delta=10^{-5}$</td><td>small</td><td>7.3e-09</td></tr>
+  <tr><td>Case A4</td><td>change of earlier outputs after editing last character</td><td>0</td><td>0.0</td></tr>
+</table>
+<p><b>Tested forward evaluations.</b> Counted by wrapping the component functions during one full run of
+<code>gpt_a1.py</code> (including the evaluations inside the finite-difference checks): 77 attention evaluations
+(72 batched <code>causal_attention</code> calls plus 5 direct ones on given $Q,K,V_m$), 106 layer normalizations and 77
+embeddings (69 lookups, 8 one-hot products). The whole run takes about 3 seconds on a CPU.</p>
+
+<h2>10. Departures from the specification and discussion</h2>
+<ul>
+  <li><b>Indexing:</b> Python 0-based indices throughout; the 1-based examples of the assignment are converted by
+      subtracting one (stated where it matters). This is a representation change, not a different model.</li>
+  <li><b>Batch layout:</b> $B\times T\times d$ with batch-first batched <code>matmul</code> instead of the $T\times d\times B$ page
+      layout (Question 7 trace). Mathematically identical; verified against a per-sample loop.</li>
+  <li><b>Mask:</b> the finite constant $-10^9$ instead of $-\infty$ (allowed by the assignment); the resulting weights are
+      exactly 0 in float64.</li>
+  <li><b>Precision:</b> float64 everywhere, so all targets stated for single precision are met with a large margin.</li>
+  <li><b>Weights:</b> $W_Q,W_K,W_V$ are stored as one $d\times 3d$ matrix $W_{QKV}$ and sliced; the forward and the gradient use
+      the same Q | K | V order.</li>
+  <li><b>Extra tests:</b> two additional Case A3 configurations cover the minimum acceptance tests ($T=1$, repeated
+      character with $V=3$); batch size one is the first A3 case.</li>
+</ul>
+<p><b>The foundational forward model.</b> Assignment 1 implements the path
+$X\xrightarrow{\text{embed}}H^{(0)}\xrightarrow{\operatorname{LN}_1}U\xrightarrow{\text{attention}}F$ for one block and all
+parameters of the full two-block model. Each stage was checked three ways: against exact hand calculations
+(exercises, Benchmark A, Case A1), against invariants that must hold for any input (row sums, zero future weights,
+unit variance, causal invariance under perturbation), and against derivatives (hand-derived backward formulas and
+finite differences). The output $F_b\in\mathbb R^{T\times d}$ is ready for the residual connection, feed-forward
+network and vocabulary projection of Assignment 2, using the conventions listed in the README.</p>
+
+</body>
+</html>
