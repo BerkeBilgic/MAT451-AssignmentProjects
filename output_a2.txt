@@ -1,0 +1,170 @@
+PyTorch 2.14.1+cpu, float64
+=== Q1: residual connections and feed-forward network ===
+z = [-1.0, 0.0, 1.0]
+  tanh approx [-0.1588080093917233, 0.0, 0.8411919906082768]
+  exact zPhi  [-0.15865525393145707, 0.0, 0.8413447460685429]
+  |difference| [0.00015275546026621845, 0.0, 0.00015275546026616293]
+g'(z) formula vs autograd on [-4, 4]: max error 2.2e-16
+d = 2 example: W_1 (2, 8), b_1 (1, 8), W_2 (8, 2), b_2 (1, 2)
+  J = [1.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+  G = [2.1823839812165535, -0.6588080093917232] (hand: [2.1823839812165535, -0.6588080093917232])
+backward formulas vs autograd: {'W_1': '1.8e-15', 'b_1': '1.8e-15', 'W_2': '0.0e+00', 'b_2': '0.0e+00', 'D': '1.8e-15'}
+residual gradient: ||G_R|| = 3.8266, ||(dF/dH)^T G_R|| = 45.0284, |full - sum| = 0.0e+00
+  W_O = 0, so F = 0: dL/dH equals G_R exactly, max error 0.0e+00
+perturb token 0, change per output row:
+  feed-forward ['1.0e+01', '0.0e+00', '0.0e+00', '0.0e+00', '0.0e+00']
+  attention    ['5.2e+00', '1.9e+00', '4.6e+00', '4.5e-02', '4.4e+00']
+feed-forward batched vs flattened: max difference 0.0e+00
+Benchmark B (residual): R = [[1.0, 0.0], [0.0, 1.0]], FFN = [[0.0, 0.0], [0.0, 0.0]], H_next = [[1.0, 0.0], [0.0, 1.0]]
+Case B2: J (2, 5, 16), G (2, 5, 4), H_next (2, 5, 4), objective 1.968509e-02
+  h = 1e-03: rho (spec) W_1 7.3e-09, W_2 1.4e-15; |a-b|/max(|a|,|b|) W_1 3.2e-06, W_2 9.0e-13
+  h = 1e-04: rho (spec) W_1 7.3e-11, W_2 1.2e-14; |a-b|/max(|a|,|b|) W_1 3.2e-08, W_2 1.3e-11
+  h = 1e-05: rho (spec) W_1 7.3e-13, W_2 1.5e-13; |a-b|/max(|a|,|b|) W_1 3.3e-10, W_2 4.2e-11
+  h = 1e-06: rho (spec) W_1 1.4e-12, W_2 1.6e-12; |a-b|/max(|a|,|b|) W_1 1.6e-09, W_2 2.5e-09
+  h = 1e-07: rho (spec) W_1 2.6e-11, W_2 1.3e-11; |a-b|/max(|a|,|b|) W_1 4.9e-08, W_2 1.1e-08
+=== Q2: vocabulary projection and cross-entropy ===
+example: LSE = [2.1698460195562856, 1.551444713932051], NLL = [0.16984601955628564, 0.5514447139320511]
+  L = 0.360645366744, formula 0.360645366744
+  P = [[0.8437947344813395, 0.11419519938459448, 0.04201006613406605], [0.21194155761708544, 0.5761168847658291, 0.21194155761708544]]
+  dL/dZ = [[-0.07810263275933027, 0.057097599692297246, 0.021005033067033024], [0.10597077880854273, -0.21194155761708544, 0.10597077880854273]]
+  |autograd - (P-E)/2| = 1.4e-17, gradient row sums [0.0, 2.7755575615628914e-17]
+row shift: |loss change| = 1.3e-15, max |P change| = 2.9e-15
+large logits: naive loss = inf, log-sum-exp loss = -0.0
+ordering: labels [[1, 2, 3], [4, 5, 6]]
+  PyTorch reshape(-1) [1, 2, 3, 4, 5, 6], MATLAB labels(:) [1, 4, 2, 5, 3, 6]
+  loss with matching order 0.039632, with mismatched order 3.372965, same permutation of rows and targets changes it by 0.0e+00
+chain rule vs autograd: W_voc 2.2e-16 (shape (4, 5)), H_bar 8.3e-17 (shape (6, 4))
+zero logits, V = 65: L = 4.174387, log 65 = 4.174387; target p = 0.7: NLL = 0.356675, -log 0.7 = 0.356675
+Benchmark B: Z = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], P = [[0.3333333333333333, 0.3333333333333333, 0.3333333333333333], [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]],
+  E = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], L = 1.098612289, dL/dW_voc = [[0.16666666666666666, -0.33333333333333337, 0.16666666666666666], [0.16666666666666666, 0.16666666666666666, -0.33333333333333337]]
+  errors {'logits': '0.0e+00', 'P': '0.0e+00', 'loss': '0.0e+00', 'grad': '5.6e-17'}
+Case B1: P = [[0.3333333333333333, 0.3333333333333333, 0.3333333333333333], [0.5, 0.25, 0.25], [0.19999999999999998, 0.6, 0.19999999999999998]]
+  correct-class p = [0.3333333333333333, 0.5, 0.6]
+  L = 0.767528364, L_ref = 0.767528364, loss error 0.0e+00, gradient error 2.8e-17
+real batch: Z (2048, 65), y (2048,), initial L = 4.191852, log V = 4.174387, |ours - built-in| = 0.0e+00
+  row r = b*T + t: per-window logits differ by 4.4e-16, explicit double loop loss differs by 1.2e-14
+=== Q3: automatic differentiation and Adam ===
+scalar exercise: m_1 = 0.020000, v_1 = 0.00004000, m_hat = 0.200000, v_hat = 0.040000
+  update by hand -9.99999950000e-04, adam_step -9.99999950000e-04, without bias correction -3.162273e-03
+Benchmark B Adam: W_voc,new = [[-0.0009999999400000037, 0.000999999970000001, -0.0009999999400000037], [-0.0009999999400000037, -0.0009999999400000037, 0.000999999970000001]]
+  error vs -eta g/(|g|+eps) 0.0e+00, vs rounded matrix 6.0e-11
+Case B3 one step: |adam_step - equations| 0.0e+00, |torch.optim.Adam - equations| 0.0e+00, m_1 error 0.0e+00, v_1 error 0.0e+00
+chain rule on a real batch, dL/dW_voc shape (64, 65) = (d, V):
+  dL/dZ = (P-E)/BT             max error 2.2e-19
+  dL/dW_voc = H_bar^T dL/dZ    max error 0.0e+00
+  dL/dH_bar = dL/dZ W_voc^T    max error 0.0e+00
+  dL/dW_E = sum_b O_b^T G_b    max error 5.6e-17
+  dL/dW_P = sum_b G_b          max error 0.0e+00
+trainable parameters on each path:
+  L -> Z                    1 tensors, gradient norm 6.024e-01
+  Z -> H_bar                2 tensors, gradient norm 3.798e-02
+  H_bar -> H(2) (block 2)  10 tensors, gradient norm 9.660e-01
+  H(2) -> H(1) (block 1)   10 tensors, gradient norm 1.098e+00
+  H(0) -> embeddings        2 tensors, gradient norm 5.289e-01
+20 steps on the real model: max |own Adam - torch.optim.Adam| = 2.2e-16
+300 steps, mean of last 20 training losses: embeddings trained 2.3188 (largest change 1.67e-01), cut from graph 2.4133 (largest change 0.0e+00, W_E.grad = None)
+  time per step 38 ms on this machine
+=== Q4: training schedule, validation and gradient checks ===
+S_epoch = floor(1003854 / (32*64)) = 490, S_total = 50 S_epoch = 24500, S_max = 5000 gives 5000
+  one epoch of random windows covers 63.2% of the training characters (1 - exp(-1) = 63.2% expected)
+same batch: training loss before the update 4.191852, after it 4.011287
+validation batch (8, 64): smallest global start 1015604 >= N_train = 1003854; parameters and Adam moments unchanged: True, gradients created: False, Adam t = 1
+gradient check, |g_AD - g_FD| / |g_AD| for each delta:
+                             1e-02     1e-03     1e-04     1e-05     1e-06     1e-07     1e-08
+  W_E[0, 3]                2.2e-03   2.2e-05   2.2e-07   7.8e-09   2.6e-09   4.1e-07   9.0e-06   g_AD = -4.266e-03
+  W_P[5, 7]                1.0e-04   1.0e-06   9.2e-09   2.6e-09   3.1e-08   6.3e-07   6.3e-07   g_AD = +4.718e-03
+  0.W_QKV[2, 70]           1.6e-08   2.8e-09   4.2e-08   6.0e-07   1.1e-06   1.0e-05   4.3e-04   g_AD = +4.000e-05
+  1.W_O[4, 9]              2.3e-06   2.2e-08   5.3e-09   4.7e-08   5.7e-08   2.7e-06   2.5e-06   g_AD = -4.265e-04
+  0.W_1[1, 100]            3.1e-04   3.1e-06   3.6e-08   4.4e-08   6.6e-10   4.9e-06   3.5e-05   g_AD = -5.001e-04
+  1.b_2[0, 3]              4.9e-04   4.9e-06   4.9e-08   3.2e-09   5.6e-09   5.2e-07   3.1e-06   g_AD = +2.542e-03
+  lnf_gamma[0, 11]         3.7e-08   3.6e-10   1.1e-10   1.7e-09   1.7e-09   1.7e-08   1.7e-08   g_AD = -1.418e-02
+  W_voc[6, 43]             8.5e-05   8.5e-07   8.6e-09   3.3e-10   5.4e-09   7.3e-09   1.2e-07   g_AD = +1.744e-02
+  chosen delta = 1e-5: largest rho = |g_AD - g_FD| / max(1, |g_AD|, |g_FD|) = 3.3e-11
+all parameters and gradients finite: True; gradient norms embeddings 5.183e-01, attention 2.459e-01, feed-forward 2.678e-01, vocabulary 6.977e-01
+Case B3 ABAB...: V = 2, log V = 0.6931, initial loss 0.7320, final training loss 8.82e-04, validation 8.75e-04, finite gradients True
+  samples ['ABABABABABABABABABABABABABABABA', 'BABABABABABABABABABABABABABABAB']
+=== Q5: autoregressive generation ===
+tau = 1.0: z/tau = [2.0, 1.0, 0.0], p = [0.6652, 0.2447, 0.09], sum 1.000000000000000, entropy 0.8324 nats (max log 3 = 1.0986)
+tau = 0.5: z/tau = [4.0, 2.0, 0.0], p = [0.8668, 0.1173, 0.0159], sum 1.000000000000000, entropy 0.4411 nats (max log 3 = 1.0986)
+tau = 2.0: z/tau = [1.0, 0.5, 0.0], p = [0.5065, 0.3072, 0.1863], sum 1.000000000000000, entropy 1.0202 nats (max log 3 = 1.0986)
+selection: cumulative p = [0.6652, 0.91, 1.0]; u = 0.7 falls in interval 1 -> token 1
+  100000 draws with torch.multinomial: frequencies [0.6657, 0.2444, 0.09], max |freq - p| = 0.0004
+context: prompt length 69, kept 1-based indices 6..69 = 64 tokens, positions reassigned to 1..64
+  forward on all 69 tokens fails, W_P has only 64 rows: The size of tensor a (69) must match the size of tensor b (64) at non-singleton dimension 1
+  next token from generate = 53, from the cropped window by hand = 53
+  row t of a 64-token pass vs last row of the (t+1)-token prefix: max difference 2.7e-14
+factorization over K = 40 generated characters: sum of step log p = -59.4823994678, one pass = -59.4823994678, per character 1.4871 nats
+200-character sample (seed 451, tau = 1, categorical):
+ROMEO: when moves so nearnetily,
+Doth mout would viper, sees this groans?
+Now, troufBy: gentle by him: he
+Whosoed tarch me land in left
+And that let her the cooosl's land
+The fair point beast entoled abose;
+
+  length 207 = 7 + 200, same seed same text: True, all characters in the corpus: True
+greedy argmax decoding:
+ROMEO: the stand and the straight of the straight of the straight
+To the stand to the season of the son of the son of the son of the son of the son of the son of the son of the son of the son of the son of t
+sampling with tau = 0.5:
+ROMEO: when me then to your daughter's the words
+That he sessinger sounds and in their petimes of his fright
+To die the most not still in the sails
+Shall be thou love the most with the prisoner to the base t
+sampling with tau = 2.0:
+ROMEO: when mAI
+shuch'd andndley,ior's--
+ mwosdrivipainsseds tcic ucoase?r
+
+WUillO-mix:
+O: mum: yeblisleman:
+Lond tarcn my land'g, leftingling, oles. do the cooBallow'd,
+Or echappigory; Tit:
+Gentlement!
+she'
+=== Q6: integration and verification ===
+trainable parameters (V = 65):
+  W_E            (65, 64)       4160
+  W_P            (64, 64)       4096
+  0.W_QKV        (64, 192)     12288
+  0.W_O          (64, 64)       4096
+  0.W_1          (64, 256)     16384
+  0.b_1          (1, 256)        256
+  0.W_2          (256, 64)     16384
+  0.b_2          (1, 64)          64
+  0.ln1_gamma    (1, 64)          64
+  0.ln1_beta     (1, 64)          64
+  0.ln2_gamma    (1, 64)          64
+  0.ln2_beta     (1, 64)          64
+  1.W_QKV        (64, 192)     12288
+  1.W_O          (64, 64)       4096
+  1.W_1          (64, 256)     16384
+  1.b_1          (1, 256)        256
+  1.W_2          (256, 64)     16384
+  1.b_2          (1, 64)          64
+  1.ln1_gamma    (1, 64)          64
+  1.ln1_beta     (1, 64)          64
+  1.ln2_gamma    (1, 64)          64
+  1.ln2_beta     (1, 64)          64
+  lnf_gamma      (1, 64)          64
+  lnf_beta       (1, 64)          64
+  W_voc          (64, 65)       4160
+  total P = 112000, 128 V + 103680 = 112000
+embedding output H(0) (32, 64, 64) = block 1 input (32, 64, 64), block 1 output = block 2 input: True
+attention output F (32, 64, 64) vs direct call: 0.0e+00; R = H + F error 0.0e+00
+  block 1: A (32, 64, 64), largest future weight 0.0e+00, max |row sum - 1| 3.3e-16
+  block 2: A (32, 64, 64), largest future weight 0.0e+00, max |row sum - 1| 4.4e-16
+  dL/dW_E: finite True, norm 4.513e-01, nonzero rows 55/65
+  dL/dW_P: finite True, norm 2.758e-01, nonzero rows 64/64
+logits (2048, 65) = (BT, V) = (2048, 65), initial loss 4.191852, log V 4.174387
+acceptance tests:
+  T = 1 context:          loss 4.1548, finite True, attention matrix is [[1]]: True
+  B = 1 batch:            loss 4.1449, finite True
+  repeated 'aaaa...':     loss 4.4515, finite True, W_E rows with gradient 1
+  synthetic V = 3, T = 8:  loss 1.0957 (log 3 = 1.0986), finite True, P = 100480
+  change token 40: max logit change at positions < 40: 0.0e+00, at positions >= 40: 5.0e-01
+  vectorized vs per-sample attention (B = 4, T = 16): max |difference| 2.1e-17
+Case B5: held-out batch (8, 64) from validation starts 19645..93339, trained weights saved to and reloaded from b5_handoff.pt
+  block 1: |F_A1 - F_A2| 0.0e+00, |A_A1 - A_A2| 0.0e+00, |F_loop - F_A2| 2.6e-15
+  block 2: |F_A1 - F_A2| 0.0e+00, |A_A1 - A_A2| 0.0e+00, |F_loop - F_A2| 6.2e-15
+  logits from the saved file vs the reloaded copy: 0.0e+00

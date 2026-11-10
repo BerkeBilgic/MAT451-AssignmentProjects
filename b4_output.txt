@@ -1,0 +1,38 @@
+PyTorch 2.14.1+cpu, float64
+=== Case B4: Tiny Shakespeare end-to-end ===
+tiny_shakespeare.txt, SHA-256 86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed
+  N = 1115394, V = 65, train 1003854 (first floor(0.9N)), validation 111540; B=32, T=64, d=64, L=2, eta=1e-3, Adam (0.9, 0.999, 1e-8), 24500 steps, seed 451, float64
+  step 2450 preview: 'ROMEO: Now, and commen.\n\nJULIET:\nClarence doningmanious homest the You lovy solf.\n\nBRUT'
+  step 4900 preview: 'ROMEO: it either prove,\nNot hath of very room, with steet\nTo care\nOf yourst entutineque'
+  step 7350 preview: 'ROMEO: your repraisfied visses.\n\nDINGS:\nBeid from his fains and her pany contrician mor'
+  step 9800 preview: 'ROMEO: no, the brisdozens thy bear opinon:\n\nWas he man, and Catesbrous friends on his f'
+  step 12250 preview: 'ROMEO: if you,\nDid have must to desming the block.\n\nHENRY BINGHLO:\nWhy, she your sin re'
+  step 14700 preview: "ROMEO: 'kind, I do divisio thoo's mophy, I may,\nWill wars are your rims, if thou shrive"
+  step 17150 preview: 'ROMEO: I will here, if I darestful this:\nO, I have they of visal proud my drust tain\nas'
+  step 19600 preview: "ROMEO: he she deep, heard I drown reign'd a head.\n\nQUEEN MARGARET:\nNo, mayst be heaven "
+  step 22050 preview: 'ROMEO: they make it as so selful that distrustress nad feast\nThe highst of death\nyours '
+  step 24500 preview: 'ROMEO: the fears and take; nor I do age the word alore,\nThat else whipers.\n\nLADY CAPULE'
+  step     1: train 4.1919, val 4.0137, grad norms embeddings 5.29e-01, attention 5.23e-01, feed-forward 1.36e+00, vocabulary 6.02e-01
+  step  2450: train 1.5798, val 1.7171, grad norms embeddings 1.19e+00, attention 8.10e-01, feed-forward 7.29e-01, vocabulary 2.38e-01
+  step  4950: train 1.5057, val 1.6492, grad norms embeddings 8.70e-01, attention 7.07e-01, feed-forward 6.64e-01, vocabulary 2.28e-01
+  step  7450: train 1.4367, val 1.6749, grad norms embeddings 8.84e-01, attention 6.04e-01, feed-forward 5.70e-01, vocabulary 2.30e-01
+  step  9950: train 1.4636, val 1.6592, grad norms embeddings 7.26e-01, attention 5.44e-01, feed-forward 5.88e-01, vocabulary 2.89e-01
+  step 12450: train 1.4897, val 1.7651, grad norms embeddings 7.97e-01, attention 5.78e-01, feed-forward 5.84e-01, vocabulary 2.65e-01
+  step 14950: train 1.3732, val 1.6554, grad norms embeddings 6.56e-01, attention 5.01e-01, feed-forward 5.22e-01, vocabulary 2.42e-01
+  step 17450: train 1.4056, val 1.5246, grad norms embeddings 5.90e-01, attention 4.94e-01, feed-forward 5.21e-01, vocabulary 2.16e-01
+  step 19950: train 1.3257, val 1.6625, grad norms embeddings 4.83e-01, attention 4.68e-01, feed-forward 4.94e-01, vocabulary 2.04e-01
+  step 22450: train 1.4139, val 1.4169, grad norms embeddings 5.27e-01, attention 4.27e-01, feed-forward 4.78e-01, vocabulary 2.13e-01
+  step 24500: train 1.4163, val 1.6461, grad norms embeddings 6.12e-01, attention 4.69e-01, feed-forward 5.12e-01, vocabulary 2.37e-01
+training time 22.4 min
+fixed windows (stride T): train 15685 windows L = 1.3931, validation 1742 windows L = 1.6267, gap +0.2336, log V = 4.1744
+100 fresh validation batches of 8: mean 1.6252, std 0.1255, range [1.3056, 2.1275]
+200-character sample:
+ROMEO: when moves so nearnetily,
+Doth mout would viper, sees this groans?
+Now, troufBy: gentle by him: he
+Whosoed tarch me land in left
+And that let her the cooosl's land
+The fair point beast entoled abose;
+
+  all characters in the corpus vocabulary: True
+saved loss_curve.png and a2_model.pt
